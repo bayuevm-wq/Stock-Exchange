@@ -1,0 +1,7 @@
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: 'exchange-service'
+    static_configs:
+      - targets: ['exchange-service:8080']
