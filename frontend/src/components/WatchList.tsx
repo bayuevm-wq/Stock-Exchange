@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useTradingStore } from '../store/useTradingStore';
+import { money, percent } from '../lib/format';
 import { Search, Flame, TrendingUp, TrendingDown, Star } from 'lucide-react';
 
 export function WatchList() {
@@ -48,20 +49,9 @@ export function WatchList() {
             if (tick === 'up') flashClass = 'bg-green-500 bg-opacity-20 transition-all duration-300';
             else if (tick === 'down') flashClass = 'bg-red-500 bg-opacity-20 transition-all duration-300';
 
-            const price = ticker?.last_price || 0.0;
-            // Since we need to mock price changes if tickers are not loaded:
-            const defaultPrices: Record<string, number> = {
-              AAPL: 175.0,
-              MSFT: 415.0,
-              GOOG: 170.0,
-              AMZN: 180.0,
-              TSLA: 175.0
-            };
-            const displayPrice = price > 0 ? price : defaultPrices[symbol] || 100.0;
-            
-            // Calculate a dummy change for styling if backend hasn't generated one yet
-            const pctChange = ticker ? ticker.percent_change : (symbol === 'AAPL' || symbol === 'TSLA' ? 1.25 : -0.45);
-            const isPositive = pctChange >= 0;
+            const change = ticker?.percent_change;
+            const isPositive = change != null && change >= 0;
+            const changeColor = change == null ? 'text-gray-500' : isPositive ? 'text-trading-green' : 'text-trading-red';
 
             return (
               <button
@@ -81,35 +71,20 @@ export function WatchList() {
 
                 <div className="text-right">
                   <div className="font-semibold text-sm font-mono">
-                    ${displayPrice.toFixed(2)}
+                    {money(ticker?.last_price)}
                   </div>
-                  <div className={`text-xs flex items-center justify-end font-semibold mt-0.5 ${
-                    isPositive ? 'text-trading-green' : 'text-trading-red'
-                  }`}>
-                    {isPositive ? (
+                  <div className={`text-xs flex items-center justify-end font-semibold mt-0.5 ${changeColor}`}>
+                    {change != null && (isPositive ? (
                       <TrendingUp size={10} className="mr-0.5" />
                     ) : (
                       <TrendingDown size={10} className="mr-0.5" />
-                    )}
-                    {isPositive ? '+' : ''}{pctChange.toFixed(2)}%
+                    ))}
+                    {percent(change)}
                   </div>
                 </div>
               </button>
             );
           })}
-        </div>
-      </div>
-
-      {/* Market Sentiment Summary */}
-      <div className="p-4 border-t border-trading-border bg-trading-darkBg bg-opacity-40">
-        <div className="text-xs font-semibold text-gray-500 uppercase mb-2">Market Sentiment</div>
-        <div className="flex justify-between text-xs text-gray-400 mb-1">
-          <span>Bullish (65%)</span>
-          <span>Bearish (35%)</span>
-        </div>
-        <div className="w-full h-1.5 bg-trading-border rounded-full overflow-hidden flex">
-          <div className="h-full bg-trading-green" style={{ width: '65%' }}></div>
-          <div className="h-full bg-trading-red" style={{ width: '35%' }}></div>
         </div>
       </div>
     </div>

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { money, percent, volume } from './lib/format';
 import { useTradingStore } from './store/useTradingStore';
 import { useWebSocket } from './hooks/useWebSocket';
 import { Auth } from './components/Auth';
@@ -8,7 +9,6 @@ import { OrderBook } from './components/OrderBook';
 import { TradeForm } from './components/TradeForm';
 import { Portfolio } from './components/Portfolio';
 import { Leaderboard } from './components/Leaderboard';
-import { AdminPanel } from './components/AdminPanel';
 import { RecentTrades } from './components/RecentTrades';
 import { 
   TrendingUp, 
@@ -16,7 +16,6 @@ import {
   LogOut, 
   Terminal, 
   Trophy, 
-  Sliders, 
   User as UserIcon, 
   Wifi, 
   WifiOff, 
@@ -25,27 +24,14 @@ import {
 } from 'lucide-react';
 
 export default function App() {
-  const { 
-    token, 
-    user, 
-    selectedSymbol, 
-    tickers, 
-    setToken, 
-    setUser,
-    priceTicks 
-  } = useTradingStore();
+  const { token, user, balance, selectedSymbol, tickers, logout, priceTicks } = useTradingStore();
 
   // Start Real-Time WebSocket stream
   const { status } = useWebSocket();
 
   // Layout Tab management
-  const [activeTab, setActiveTab] = useState<'terminal' | 'leaderboard' | 'admin'>('terminal');
+  const [activeTab, setActiveTab] = useState<'terminal' | 'leaderboard'>('terminal');
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
-
-  const handleLogout = () => {
-    setToken(null);
-    setUser(null);
-  };
 
   const toggleTheme = () => {
     const nextTheme = theme === 'dark' ? 'light' : 'dark';
@@ -59,12 +45,9 @@ export default function App() {
 
   // Get active ticker stats
   const activeTicker = tickers[selectedSymbol];
-  const lastPrice = activeTicker?.last_price || (selectedSymbol === 'AAPL' ? 175.0 : 100.0);
-  const pctChange = activeTicker ? activeTicker.percent_change : 1.25;
-  const high = activeTicker ? activeTicker.high : lastPrice * 1.02;
-  const low = activeTicker ? activeTicker.low : lastPrice * 0.98;
-  const volume = activeTicker ? activeTicker.volume : 250000;
-  const isPositive = pctChange >= 0;
+  const change = activeTicker?.percent_change;
+  const isPositive = change != null && change >= 0;
+  const changeColor = change == null ? 'text-gray-500' : isPositive ? 'text-trading-green' : 'text-trading-red';
 
   const tick = priceTicks[selectedSymbol] || 'flat';
   let priceColor = 'text-white';
@@ -118,17 +101,6 @@ export default function App() {
               <span>Leaderboard</span>
             </button>
 
-            <button
-              onClick={() => setActiveTab('admin')}
-              className={`flex items-center space-x-1.5 px-3.5 py-1.5 rounded-md transition-all ${
-                activeTab === 'admin' 
-                  ? 'bg-trading-panelBg text-white' 
-                  : 'text-gray-500 hover:text-gray-300'
-              }`}
-            >
-              <Sliders size={14} />
-              <span>Market Admin</span>
-            </button>
           </nav>
         </div>
 
@@ -142,27 +114,27 @@ export default function App() {
             <div>
               <div className="text-gray-500 font-semibold mb-0.5">Last Price</div>
               <div className={`font-bold font-mono text-sm ${priceColor}`}>
-                ${lastPrice.toFixed(2)}
+                {money(activeTicker?.last_price)}
               </div>
             </div>
             <div>
               <div className="text-gray-500 font-semibold mb-0.5">24h Change</div>
-              <div className={`font-bold font-mono flex items-center ${isPositive ? 'text-trading-green' : 'text-trading-red'}`}>
-                {isPositive ? <TrendingUp size={12} className="mr-0.5" /> : <TrendingDown size={12} className="mr-0.5" />}
-                {isPositive ? '+' : ''}{pctChange.toFixed(2)}%
+              <div className={`font-bold font-mono flex items-center ${changeColor}`}>
+                {change != null && (isPositive ? <TrendingUp size={12} className="mr-0.5" /> : <TrendingDown size={12} className="mr-0.5" />)}
+                {percent(change)}
               </div>
             </div>
             <div>
               <div className="text-gray-500 font-semibold mb-0.5">24h High</div>
-              <div className="font-bold font-mono">${high.toFixed(2)}</div>
+              <div className="font-bold font-mono">{money(activeTicker?.high)}</div>
             </div>
             <div>
               <div className="text-gray-500 font-semibold mb-0.5">24h Low</div>
-              <div className="font-bold font-mono">${low.toFixed(2)}</div>
+              <div className="font-bold font-mono">{money(activeTicker?.low)}</div>
             </div>
             <div>
               <div className="text-gray-500 font-semibold mb-0.5">24h Volume</div>
-              <div className="font-bold font-mono">{volume.toLocaleString(undefined, { maximumFractionDigits: 0 })}</div>
+              <div className="font-bold font-mono">{volume(activeTicker?.volume)}</div>
             </div>
           </div>
         )}
@@ -179,12 +151,12 @@ export default function App() {
             ) : status === 'connecting' ? (
               <span className="flex items-center space-x-1 text-yellow-500 font-bold">
                 <span className="w-1.5 h-1.5 bg-yellow-500 rounded-full animate-ping"></span>
-                <span className="hidden sm:inline">Reconnecting</span>
+                <span className="hidden sm:inline">Menyambung</span>
               </span>
             ) : (
               <span className="flex items-center space-x-1 text-trading-red font-bold">
                 <WifiOff size={14} />
-                <span className="hidden sm:inline">Offline</span>
+                <span className="hidden sm:inline">Terputus</span>
               </span>
             )}
           </div>
@@ -205,14 +177,14 @@ export default function App() {
             <div className="hidden sm:block text-left text-xs">
               <div className="font-bold text-white leading-tight">{user?.username}</div>
               <div className="text-trading-green font-mono font-semibold">
-                ${user?.balance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                {money(balance)}
               </div>
             </div>
           </div>
 
           {/* Logout */}
           <button
-            onClick={handleLogout}
+            onClick={logout}
             className="p-2 bg-trading-darkBg hover:bg-trading-border text-gray-400 hover:text-trading-red rounded-lg transition-colors"
             title="Log Out"
           >
@@ -258,11 +230,6 @@ export default function App() {
           </div>
         )}
 
-        {activeTab === 'admin' && (
-          <div className="max-w-6xl mx-auto w-full py-6">
-            <AdminPanel />
-          </div>
-        )}
       </main>
     </div>
   );

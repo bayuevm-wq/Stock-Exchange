@@ -1,52 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import { CandlestickSeries, HistogramSeries, LineSeries, createChart, ColorType, ISeriesApi } from 'lightweight-charts';
+import { CandlestickSeries, ColorType, HistogramSeries, LineSeries, createChart } from 'lightweight-charts';
+import type { IChartApi, ISeriesApi, UTCTimestamp } from 'lightweight-charts';
 import { useTradingStore } from '../store/useTradingStore';
-import { Maximize2, RefreshCw, BarChart2, Activity } from 'lucide-react';
+import { BarChart2, Activity } from 'lucide-react';
+import { NO_DATA } from '../lib/format';
 
 export function TradingChart() {
-  const { selectedSymbol, candles, setCandles } = useTradingStore();
+  const { selectedSymbol, candles } = useTradingStore();
   const chartContainerRef = useRef<HTMLDivElement>(null);
-  const chartRef = useRef<any>(null);
+  const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
   const maSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
 
-  const [timeframe, setTimeframe] = useState('1m');
   const [showMA, setShowMA] = useState(true);
-  const [loading, setLoading] = useState(false);
-
-  const host = window.location.hostname === 'localhost' ? 'localhost:8080' : window.location.host;
-  const apiBase = `http://${host}/api`;
-
-  // Fetch historical candles when symbol or timeframe changes
-  useEffect(() => {
-    const fetchCandles = async () => {
-      setLoading(true);
-      try {
-        const response = await fetch(`${apiBase}/market/candles/${selectedSymbol}`);
-        const data = await response.json();
-        if (Array.isArray(data)) {
-          // If no data returned, mock some initial candles so the chart has data
-          if (data.length === 0) {
-            const mockCandles = generateMockCandles(selectedSymbol);
-            setCandles(mockCandles);
-          } else {
-            // Sort by timestamp
-            data.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
-            setCandles(data);
-          }
-        }
-      } catch (err) {
-        console.error('Failed to fetch candles:', err);
-        // Fallback mock
-        setCandles(generateMockCandles(selectedSymbol));
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchCandles();
-  }, [selectedSymbol, timeframe]);
 
   // Create lightweight chart
   useEffect(() => {
@@ -69,21 +36,19 @@ export function TradingChart() {
         borderColor: '#2a2e39',
         timeVisible: true,
       },
-      width: chartContainerRef.current.clientWidth,
-      height: 400,
+      autoSize: true,
     });
 
     chartRef.current = chart;
 
     // Add Candlestick series
-    const candlestickSeries = chart.addSeries(CandlestickSeries, {
+    candleSeriesRef.current = chart.addSeries(CandlestickSeries, {
       upColor: '#00c076',
       downColor: '#ff3b30',
       borderVisible: false,
       wickUpColor: '#00c076',
       wickDownColor: '#ff3b30',
     });
-    candleSeriesRef.current = candlestickSeries;
 
     // Add Volume histogram series
     const volumeSeries = chart.addSeries(HistogramSeries, {
@@ -104,43 +69,32 @@ export function TradingChart() {
     });
 
     // Add Moving Average line series
-    const maSeries = chart.addSeries(LineSeries, {
+    maSeriesRef.current = chart.addSeries(LineSeries, {
       color: '#f2994a',
       lineWidth: 2,
       priceLineVisible: false,
     });
-    maSeriesRef.current = maSeries;
-
-    // Resize handler
-    const handleResize = () => {
-      if (chartContainerRef.current) {
-        chart.resize(chartContainerRef.current.clientWidth, 400);
-      }
-    };
-
-    window.addEventListener('resize', handleResize);
 
     return () => {
-      window.removeEventListener('resize', handleResize);
       chart.remove();
     };
   }, []);
 
   // Update chart data whenever store candles change
   useEffect(() => {
-    if (!candleSeriesRef.current || !volumeSeriesRef.current || !maSeriesRef.current || candles.length === 0) return;
+    if (!candleSeriesRef.current || !volumeSeriesRef.current || !maSeriesRef.current) return;
 
     // Map store candles to lightweight-charts formats
     const chartData = candles.map(c => ({
-      time: Math.floor(new Date(c.timestamp).getTime() / 1000) as any,
+      time: Math.floor(Date.parse(c.timestamp) / 1000) as UTCTimestamp,
       open: c.open,
       high: c.high,
       low: c.low,
       close: c.close,
     }));
 
-    const volumeData = candles.map(c => ({
-      time: Math.floor(new Date(c.timestamp).getTime() / 1000) as any,
+    const volumeData = candles.map((c, i) => ({
+      time: chartData[i].time,
       value: c.volume,
       color: c.close >= c.open ? 'rgba(0, 192, 118, 0.3)' : 'rgba(255, 59, 48, 0.3)',
     }));
@@ -149,8 +103,8 @@ export function TradingChart() {
     volumeSeriesRef.current.setData(volumeData);
 
     // Calculate SMA (Simple Moving Average 9 periods)
-    if (showMA && chartData.length >= 9) {
-      const maData = [];
+    const maData = [];
+    if (showMA) {
       for (let i = 8; i < chartData.length; i++) {
         let sum = 0;
         for (let j = 0; j < 9; j++) {
@@ -161,17 +115,15 @@ export function TradingChart() {
           value: sum / 9,
         });
       }
-      maSeriesRef.current.setData(maData);
-    } else {
-      maSeriesRef.current.setData([]);
     }
+    maSeriesRef.current.setData(maData);
 
     // Fit content
     chartRef.current?.timeScale().fitContent();
   }, [candles, showMA]);
 
   return (
-    <div className="flex flex-col bg-trading-panelBg border border-trading-border rounded-xl p-4 text-white">
+    <div className="flex flex-col shrink-0 bg-trading-panelBg border border-trading-border rounded-xl p-4 text-white">
       {/* Top Header controls */}
       <div className="flex items-center justify-between mb-4">
         <div className="flex items-center space-x-4">
@@ -179,21 +131,7 @@ export function TradingChart() {
             <Activity size={16} className="text-trading-green" />
             <span>{selectedSymbol}/USD</span>
           </div>
-
-          {/* Timeframes */}
-          <div className="flex bg-trading-darkBg rounded-lg p-1 text-xs">
-            {['1m', '5m', '15m', '1h'].map(t => (
-              <button
-                key={t}
-                onClick={() => setTimeframe(t)}
-                className={`px-3 py-1 rounded-md font-semibold transition-colors ${
-                  timeframe === t ? 'bg-trading-panelBg text-white' : 'text-gray-500 hover:text-gray-300'
-                }`}
-              >
-                {t}
-              </button>
-            ))}
-          </div>
+          <span className="text-xs text-gray-500 font-semibold">1m</span>
 
           {/* Indicators Toggle */}
           <button
@@ -206,68 +144,17 @@ export function TradingChart() {
             <span>MA (9)</span>
           </button>
         </div>
-
-        <div className="flex items-center space-x-3 text-gray-400">
-          {loading && <RefreshCw size={14} className="animate-spin text-trading-green" />}
-          <button onClick={() => setTimeframe(timeframe)} className="hover:text-white transition-colors">
-            <RefreshCw size={14} />
-          </button>
-          <button className="hover:text-white transition-colors">
-            <Maximize2 size={14} />
-          </button>
-        </div>
       </div>
 
       {/* Chart container */}
       <div className="relative w-full h-[400px]">
-        {loading && candles.length === 0 && (
-          <div className="absolute inset-0 flex items-center justify-center bg-[#1e222d] bg-opacity-70 z-10">
-            <div className="w-10 h-10 border-4 border-trading-green border-t-transparent rounded-full animate-spin"></div>
+        {candles.length === 0 && (
+          <div className="absolute inset-0 flex items-center justify-center bg-[#1e222d] z-10 text-sm text-gray-500">
+            {NO_DATA}
           </div>
         )}
         <div ref={chartContainerRef} className="w-full h-full"></div>
       </div>
     </div>
   );
-}
-
-// Helper: Generates a realistic set of initial candles to render when database is empty
-function generateMockCandles(symbol: string): any[] {
-  const startPrices: Record<string, number> = {
-    AAPL: 175.0,
-    MSFT: 415.0,
-    GOOG: 170.0,
-    AMZN: 180.0,
-    TSLA: 175.0,
-  };
-
-  const basePrice = startPrices[symbol] || 100.0;
-  const list = [];
-  let currentPrice = basePrice;
-  const now = new Date();
-
-  // Create 60 candles (1-minute intervals)
-  for (let i = 60; i > 0; i--) {
-    const time = new Date(now.getTime() - i * 60000);
-    const change = (Math.random() - 0.5) * 1.5;
-    const open = currentPrice;
-    const close = currentPrice + change;
-    const high = Math.max(open, close) + Math.random() * 0.5;
-    const low = Math.min(open, close) - Math.random() * 0.5;
-    const volume = 1000 + Math.random() * 9000;
-
-    list.push({
-      symbol,
-      timestamp: time.toISOString(),
-      open,
-      high,
-      low,
-      close,
-      volume,
-    });
-
-    currentPrice = close;
-  }
-
-  return list;
 }

@@ -1,139 +1,43 @@
 import { useEffect, useState } from 'react';
+import { request } from '../lib/api';
+import { refreshAccount } from '../lib/data';
+import { NO_DATA, money } from '../lib/format';
 import { useTradingStore } from '../store/useTradingStore';
 import { ShieldAlert, TrendingUp, TrendingDown, Trash2, Clock, CheckSquare } from 'lucide-react';
 
 export function Portfolio() {
-  const { 
-    token, 
-    user, 
-    setUser, 
-    positions, 
-    setPositions, 
-    openOrders, 
-    setOpenOrders, 
-    orderHistory, 
-    setOrderHistory,
-    selectedSymbol
-  } = useTradingStore();
+  const { token, balance, positions, openOrders, orderHistory } = useTradingStore();
 
   const [activeTab, setActiveTab] = useState<'positions' | 'orders' | 'history'>('positions');
-  const [loading, setLoading] = useState(false);
 
-  const host = window.location.hostname === 'localhost' ? 'localhost:8080' : window.location.host;
-  const apiBase = `http://${host}/api`;
-
-  // Fetch portfolio balance and positions
-  const fetchPortfolio = async () => {
-    if (!token) return;
-    try {
-      const response = await fetch(`${apiBase}/portfolio`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const data = await response.json();
-      if (response.ok) {
-        setPositions(data.positions || []);
-        if (user) {
-          setUser({ ...user, balance: data.balance });
-        }
-      }
-    } catch (err) {
-      console.error('Failed to fetch portfolio:', err);
-    }
-  };
-
-  // Fetch open orders
-  const fetchOpenOrders = async () => {
-    if (!token) return;
-    try {
-      const response = await fetch(`${apiBase}/orders/open`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const data = await response.json();
-      if (response.ok && Array.isArray(data)) {
-        setOpenOrders(data);
-      }
-    } catch (err) {
-      console.error('Failed to fetch open orders:', err);
-    }
-  };
-
-  // Fetch order history
-  const fetchOrderHistory = async () => {
-    if (!token) return;
-    try {
-      const response = await fetch(`${apiBase}/orders/history`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const data = await response.json();
-      if (response.ok && Array.isArray(data)) {
-        setOrderHistory(data);
-      }
-    } catch (err) {
-      console.error('Failed to fetch order history:', err);
-    }
-  };
-
-  // Run periodic sync (every 5 seconds)
+  // Muat ulang berkala sebagai cadangan bila notifikasi terlewat.
   useEffect(() => {
-    if (!token) return;
-    fetchPortfolio();
-    fetchOpenOrders();
-    fetchOrderHistory();
-
-    const interval = setInterval(() => {
-      fetchPortfolio();
-      fetchOpenOrders();
-    }, 5000);
-
+    refreshAccount();
+    const interval = setInterval(refreshAccount, 5000);
     return () => clearInterval(interval);
-  }, [token, selectedSymbol]);
+  }, [token]);
 
   // Cancel order handler
   const handleCancelOrder = async (symbol: string, orderID: string) => {
-    if (!token) return;
-    try {
-      const response = await fetch(`${apiBase}/orders/${symbol}/${orderID}`, {
-        method: 'DELETE',
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (response.ok) {
-        // Remove from local open orders list
-        setOpenOrders(openOrders.filter(o => o.id !== orderID));
-        fetchPortfolio(); // Sync balance
-      }
-    } catch (err) {
-      console.error('Failed to cancel order:', err);
-    }
+    const response = await request(`/orders/${symbol}/${orderID}`, { method: 'DELETE' });
+    if (response?.ok) refreshAccount();
   };
 
-  if (!token) {
-    return (
-      <div className="flex flex-col items-center justify-center p-8 bg-trading-panelBg border border-trading-border rounded-xl text-gray-500 h-[300px]">
-        <ShieldAlert size={48} className="text-gray-600 mb-4 animate-bounce" />
-        <div className="font-semibold text-lg text-white mb-1">Trading Account Offline</div>
-        <div className="text-sm max-w-xs text-center">
-          Connect your account to view your portfolio balances, stock positions, and active orders.
-        </div>
-      </div>
-    );
-  }
+  // Calculate totals; null selama datanya belum ada
+  const marketValue = (pos: { quantity: number; average_entry_price: number; unrealized_pnl: number }) =>
+    pos.quantity * pos.average_entry_price + pos.unrealized_pnl;
+  const sum = (value: (p: NonNullable<typeof positions>[number]) => number) =>
+    positions && positions.reduce((total, p) => total + value(p), 0);
 
-  // Calculate totals
-  const cash = user?.balance || 0.0;
-  let portfolioVal = 0.0;
-  let totalRealizedPnL = 0.0;
-  let totalUnrealizedPnL = 0.0;
-
-  positions.forEach(pos => {
-    // If we have a fallback ticker price, use it; otherwise avg cost
-    const marketValue = pos.quantity * (pos.average_entry_price + pos.unrealized_pnl / (pos.quantity || 1));
-    portfolioVal += marketValue;
-    totalRealizedPnL += pos.realized_pnl;
-    totalUnrealizedPnL += pos.unrealized_pnl;
-  });
-
-  const totalEquity = cash + portfolioVal;
-  const isPositive = totalUnrealizedPnL >= 0;
+  const portfolioVal = sum(marketValue);
+  const totalRealizedPnL = sum(p => p.realized_pnl);
+  const totalUnrealizedPnL = sum(p => p.unrealized_pnl);
+  const totalEquity = balance === null || portfolioVal === null ? null : balance + portfolioVal;
+  const isPositive = totalUnrealizedPnL !== null && totalUnrealizedPnL >= 0;
+  const signColor = (value: number | null) =>
+    value === null ? 'text-gray-500' : value >= 0 ? 'text-trading-green' : 'text-trading-red';
+  const count = (list: unknown[] | null) => (list ? ` (${list.length})` : '');
+  const emptyText = (list: unknown[] | null, message: string) => (list ? message : NO_DATA);
 
   return (
     <div className="flex flex-col bg-trading-panelBg border border-trading-border rounded-xl p-6 text-white space-y-6">
@@ -143,7 +47,7 @@ export function Portfolio() {
         <div className="bg-trading-darkBg border border-trading-border rounded-xl p-4">
           <div className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider mb-1.5">Net Asset Value (Equity)</div>
           <div className="text-2xl font-bold font-mono text-white">
-            ${totalEquity.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            {money(totalEquity)}
           </div>
         </div>
 
@@ -151,24 +55,24 @@ export function Portfolio() {
         <div className="bg-trading-darkBg border border-trading-border rounded-xl p-4">
           <div className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider mb-1.5">Available Cash</div>
           <div className="text-2xl font-bold font-mono text-white">
-            ${cash.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            {money(balance)}
           </div>
         </div>
 
         {/* Unrealized PnL */}
         <div className="bg-trading-darkBg border border-trading-border rounded-xl p-4">
           <div className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider mb-1.5">Unrealized P&L</div>
-          <div className={`text-2xl font-bold font-mono flex items-center ${isPositive ? 'text-trading-green' : 'text-trading-red'}`}>
-            {isPositive ? <TrendingUp size={20} className="mr-1.5" /> : <TrendingDown size={20} className="mr-1.5" />}
-            ${Math.abs(totalUnrealizedPnL).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+          <div className={`text-2xl font-bold font-mono flex items-center ${signColor(totalUnrealizedPnL)}`}>
+            {totalUnrealizedPnL !== null && (isPositive ? <TrendingUp size={20} className="mr-1.5" /> : <TrendingDown size={20} className="mr-1.5" />)}
+            {money(totalUnrealizedPnL === null ? null : Math.abs(totalUnrealizedPnL))}
           </div>
         </div>
 
         {/* Realized PnL */}
         <div className="bg-trading-darkBg border border-trading-border rounded-xl p-4">
           <div className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider mb-1.5">Realized P&L</div>
-          <div className={`text-2xl font-bold font-mono ${totalRealizedPnL >= 0 ? 'text-trading-green' : 'text-trading-red'}`}>
-            ${totalRealizedPnL.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+          <div className={`text-2xl font-bold font-mono ${signColor(totalRealizedPnL)}`}>
+            {money(totalRealizedPnL)}
           </div>
         </div>
       </div>
@@ -181,7 +85,7 @@ export function Portfolio() {
             activeTab === 'positions' ? 'text-white' : 'text-gray-500 hover:text-gray-300'
           }`}
         >
-          <span>Open Positions ({positions.length})</span>
+          <span>Open Positions{count(positions)}</span>
           {activeTab === 'positions' && <div className="absolute bottom-0 inset-x-0 h-0.5 bg-trading-green"></div>}
         </button>
 
@@ -191,7 +95,7 @@ export function Portfolio() {
             activeTab === 'orders' ? 'text-white' : 'text-gray-500 hover:text-gray-300'
           }`}
         >
-          <span>Open Orders ({openOrders.length})</span>
+          <span>Open Orders{count(openOrders)}</span>
           {activeTab === 'orders' && <div className="absolute bottom-0 inset-x-0 h-0.5 bg-trading-green"></div>}
         </button>
 
@@ -221,20 +125,20 @@ export function Portfolio() {
               </tr>
             </thead>
             <tbody className="divide-y divide-trading-border font-mono">
-              {positions.length === 0 ? (
+              {!positions?.length ? (
                 <tr>
                   <td colSpan={6} className="text-center py-8 text-gray-500 font-sans">
-                    No active stock positions. Go place a trade to get started!
+                    {emptyText(positions, 'No active stock positions. Go place a trade to get started!')}
                   </td>
                 </tr>
               ) : (
-                positions.map((pos, idx) => {
+                positions.map((pos) => {
                   const avgPrice = pos.average_entry_price;
-                  const value = pos.quantity * (avgPrice + pos.unrealized_pnl / (pos.quantity || 1));
+                  const value = marketValue(pos);
                   const posPositive = pos.unrealized_pnl >= 0;
 
                   return (
-                    <tr key={idx} className="hover:bg-trading-darkBg hover:bg-opacity-25 transition-colors">
+                    <tr key={pos.symbol} className="hover:bg-trading-darkBg hover:bg-opacity-25 transition-colors">
                       <td className="py-3.5 font-bold font-sans text-sm">{pos.symbol}</td>
                       <td>{pos.quantity.toFixed(1)}</td>
                       <td>${avgPrice.toFixed(2)}</td>
@@ -268,15 +172,15 @@ export function Portfolio() {
               </tr>
             </thead>
             <tbody className="divide-y divide-trading-border font-mono">
-              {openOrders.length === 0 ? (
+              {!openOrders?.length ? (
                 <tr>
                   <td colSpan={8} className="text-center py-8 text-gray-500 font-sans">
-                    No active working limit or stop orders.
+                    {emptyText(openOrders, 'No active working limit or stop orders.')}
                   </td>
                 </tr>
               ) : (
-                openOrders.map((order, idx) => (
-                  <tr key={idx} className="hover:bg-trading-darkBg hover:bg-opacity-25 transition-colors">
+                openOrders.map((order) => (
+                  <tr key={order.id} className="hover:bg-trading-darkBg hover:bg-opacity-25 transition-colors">
                     <td className="py-3.5 font-bold font-sans text-sm">{order.symbol}</td>
                     <td className={`font-bold ${order.side === 'BUY' ? 'text-trading-green' : 'text-trading-red'}`}>
                       {order.side}
@@ -322,10 +226,10 @@ export function Portfolio() {
               </tr>
             </thead>
             <tbody className="divide-y divide-trading-border font-mono">
-              {orderHistory.length === 0 ? (
+              {!orderHistory?.length ? (
                 <tr>
                   <td colSpan={8} className="text-center py-8 text-gray-500 font-sans">
-                    No completed order history.
+                    {emptyText(orderHistory, 'No completed order history.')}
                   </td>
                 </tr>
               ) : (
