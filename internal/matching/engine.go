@@ -72,7 +72,6 @@ type Engine struct {
 
 	// Candlestick tracking
 	currCandle *model.Candlestick
-	candleMin  int
 
 	// Thread-safe snapshot caching for HTTP reads
 	latestSnapshot *model.OrderBookSnapshot
@@ -301,10 +300,10 @@ func (e *Engine) checkStopOrders() {
 }
 
 func (e *Engine) updateCandle(trade *model.Trade) {
-	tradeTime := trade.ExecutedAt
-	minute := tradeTime.Minute()
+	// Menit penuh, bukan Minute(): 09:15 dan 10:15 adalah candle berbeda.
+	minute := trade.ExecutedAt.Truncate(time.Minute)
 
-	if e.currCandle == nil || e.candleMin != minute {
+	if e.currCandle == nil || !e.currCandle.Timestamp.Equal(minute) {
 		if e.currCandle != nil {
 			// Publish final state of the previous candle
 			e.publishCandle()
@@ -312,14 +311,13 @@ func (e *Engine) updateCandle(trade *model.Trade) {
 		// Start new 1-minute candle
 		e.currCandle = &model.Candlestick{
 			Symbol:    e.Symbol,
-			Timestamp: tradeTime.Truncate(time.Minute),
+			Timestamp: minute,
 			Open:      trade.Price,
 			High:      trade.Price,
 			Low:       trade.Price,
 			Close:     trade.Price,
 			Volume:    trade.Quantity,
 		}
-		e.candleMin = minute
 	} else {
 		// Update existing candle
 		if trade.Price > e.currCandle.High {
