@@ -20,6 +20,7 @@ const (
 	EventOrderAccepted  EventType = "ORDER_ACCEPTED"
 	EventOrderCancelled EventType = "ORDER_CANCELLED"
 	EventOrderRejected  EventType = "ORDER_REJECTED"
+	EventOrderUpdated   EventType = "ORDER_UPDATED"
 	EventTrade          EventType = "TRADE"
 	EventBookUpdate     EventType = "BOOK_UPDATE"
 	EventCandleUpdate   EventType = "CANDLE_UPDATE"
@@ -34,8 +35,10 @@ type EngineEvent struct {
 
 // Commands sent to the symbol engine
 type PlaceOrderCmd struct {
-	Order *model.Order
+	Order *model.Order // hanya dibaca; engine bekerja pada salinannya
 	Res   chan error
+	// Result berisi keadaan order setelah diproses. Aman dibaca setelah Res.
+	Result model.Order
 }
 
 type CancelOrderCmd struct {
@@ -60,6 +63,9 @@ type Engine struct {
 	active     bool
 	wg         sync.WaitGroup
 
+	// Transaksi dari perintah yang sedang diproses, sudah berupa salinan.
+	fills []fill
+
 	// Candlestick tracking
 	currCandle *model.Candlestick
 	candleMin  int
@@ -69,8 +75,13 @@ type Engine struct {
 	snapMu         sync.RWMutex
 }
 
+type fill struct {
+	trade        model.Trade
+	maker, taker model.Order
+}
+
 func NewEngine(symbol string, eventChan chan<- *EngineEvent) *Engine {
-	return &Engine{
+	e := &Engine{
 		Symbol:     symbol,
 		OrderBook:  book.NewOrderBook(symbol),
 		stopOrders: make([]*model.Order, 0),
@@ -78,6 +89,10 @@ func NewEngine(symbol string, eventChan chan<- *EngineEvent) *Engine {
 		eventChan:  eventChan,
 		active:     false,
 	}
+	e.OrderBook.OnFill = func(trade *model.Trade, maker, taker *model.Order) {
+		e.fills = append(e.fills, fill{trade: *trade, maker: *maker, taker: *taker})
+	}
+	return e
 }
 
 func (e *Engine) Start() {
@@ -101,7 +116,10 @@ func (e *Engine) run() {
 	for cmd := range e.inChan {
 		switch c := cmd.(type) {
 		case *PlaceOrderCmd:
-			c.Res <- e.handlePlaceOrder(c.Order)
+			order := *c.Order
+			err := e.handlePlaceOrder(&order)
+			c.Result = order
+			c.Res <- err
 		case *CancelOrderCmd:
 			c.Res <- e.handleCancelOrder(c.OrderID)
 		case *ModifyOrderCmd:
@@ -118,20 +136,63 @@ func (e *Engine) handlePlaceOrder(order *model.Order) error {
 		}
 		e.stopOrders = append(e.stopOrders, order)
 		order.Status = model.StatusPending
-		e.publishEvent(EventOrderAccepted, order)
+		e.publishOrder(EventOrderAccepted, order)
 		return nil
 	}
 
-	trades, err := e.OrderBook.AddOrder(order)
+	return e.execute(order)
+}
+
+// execute memasukkan order ke order book lalu mengirim event-nya.
+func (e *Engine) execute(order *model.Order) error {
+	_, err := e.OrderBook.AddOrder(order)
+	fills := e.takeFills()
 	if err != nil {
 		order.Status = model.StatusRejected
-		e.publishEvent(EventOrderRejected, order)
+		e.publishOrder(EventOrderRejected, order)
 		return err
 	}
 
-	e.publishEvent(EventOrderAccepted, order)
-	e.processTradesAndSnapshots(trades, order)
+	e.publishAccepted(order)
+	e.publishFills(fills)
+	if order.Status == model.StatusCancelled {
+		// Sisa order market yang tidak terisi.
+		e.publishOrder(EventOrderCancelled, order)
+	}
+	if len(fills) > 0 {
+		// Check if stop orders are triggered
+		e.checkStopOrders()
+	}
+	// Publish updated snapshot
+	e.publishSnapshot()
 	return nil
+}
+
+func (e *Engine) takeFills() []fill {
+	fills := e.fills
+	e.fills = nil
+	return fills
+}
+
+// publishAccepted mengirim order dalam keadaan saat diterima, sebelum terisi.
+// Pengisiannya menyusul lewat ORDER_UPDATED.
+func (e *Engine) publishAccepted(order *model.Order) {
+	accepted := *order
+	accepted.FilledQuantity = 0
+	accepted.Status = model.StatusPending
+	e.publishOrder(EventOrderAccepted, &accepted)
+}
+
+func (e *Engine) publishFills(fills []fill) {
+	for i := range fills {
+		f := &fills[i]
+		e.lastPrice = f.trade.Price
+		trade := f.trade
+		e.publishEvent(EventTrade, &trade)
+		e.publishOrder(EventOrderUpdated, &f.maker)
+		e.publishOrder(EventOrderUpdated, &f.taker)
+		e.updateCandle(&trade)
+	}
 }
 
 func (e *Engine) handleCancelOrder(orderID string) bool {
@@ -140,7 +201,7 @@ func (e *Engine) handleCancelOrder(orderID string) bool {
 		if order.ID == orderID {
 			order.Status = model.StatusCancelled
 			e.stopOrders = append(e.stopOrders[:i], e.stopOrders[i+1:]...)
-			e.publishEvent(EventOrderCancelled, order)
+			e.publishOrder(EventOrderCancelled, order)
 			return true
 		}
 	}
@@ -153,7 +214,7 @@ func (e *Engine) handleCancelOrder(orderID string) bool {
 
 	success := e.OrderBook.CancelOrder(orderID)
 	if success {
-		e.publishEvent(EventOrderCancelled, order)
+		e.publishOrder(EventOrderCancelled, order)
 		// Publish book snapshot update
 		e.publishSnapshot()
 	}
@@ -167,36 +228,30 @@ func (e *Engine) handleModifyOrder(orderID string, newPrice, newQuantity float64
 		return book.ErrOrderNotFound
 	}
 
-	trades, err := e.OrderBook.ModifyOrder(orderID, newPrice, newQuantity)
+	_, err := e.OrderBook.ModifyOrder(orderID, newPrice, newQuantity)
+	fills := e.takeFills()
 	if err != nil {
 		return err
 	}
 
 	// Order cancelled event for old order
-	e.publishEvent(EventOrderCancelled, order)
+	e.publishOrder(EventOrderCancelled, order)
 
-	// Fetch new order status
+	// Order pengganti ada di book, atau sudah habis terisi.
 	newOrder, ok := e.OrderBook.GetOrder(orderID)
+	if !ok && len(fills) > 0 {
+		newOrder, ok = &fills[len(fills)-1].taker, true
+	}
 	if ok {
-		e.publishEvent(EventOrderAccepted, newOrder)
-		e.processTradesAndSnapshots(trades, newOrder)
+		e.publishAccepted(newOrder)
+		e.publishFills(fills)
+		if len(fills) > 0 {
+			e.checkStopOrders()
+		}
+		e.publishSnapshot()
 	}
 
 	return nil
-}
-
-func (e *Engine) processTradesAndSnapshots(trades []*model.Trade, triggerOrder *model.Order) {
-	if len(trades) > 0 {
-		for _, trade := range trades {
-			e.lastPrice = trade.Price
-			e.publishEvent(EventTrade, trade)
-			e.updateCandle(trade)
-		}
-		// Check if stop orders are triggered
-		e.checkStopOrders()
-	}
-	// Publish updated snapshot
-	e.publishSnapshot()
 }
 
 func (e *Engine) checkStopOrders() {
@@ -232,15 +287,8 @@ func (e *Engine) checkStopOrders() {
 			order.Type = model.OrderTypeMarket
 		}
 
-		trades, err := e.OrderBook.AddOrder(order)
-		if err != nil {
-			order.Status = model.StatusRejected
-			e.publishEvent(EventOrderRejected, order)
-			continue
-		}
-
-		e.publishEvent(EventOrderAccepted, order)
-		e.processTradesAndSnapshots(trades, order)
+		// Penolakan sudah dikabarkan lewat event.
+		_ = e.execute(order)
 	}
 }
 
@@ -251,7 +299,7 @@ func (e *Engine) updateCandle(trade *model.Trade) {
 	if e.currCandle == nil || e.candleMin != minute {
 		if e.currCandle != nil {
 			// Publish final state of the previous candle
-			e.publishEvent(EventCandleUpdate, e.currCandle)
+			e.publishCandle()
 		}
 		// Start new 1-minute candle
 		e.currCandle = &model.Candlestick{
@@ -277,7 +325,17 @@ func (e *Engine) updateCandle(trade *model.Trade) {
 	}
 
 	// Always publish latest candle progress
-	e.publishEvent(EventCandleUpdate, e.currCandle)
+	e.publishCandle()
+}
+
+func (e *Engine) publishCandle() {
+	candle := *e.currCandle
+	e.publishEvent(EventCandleUpdate, &candle)
+}
+
+func (e *Engine) publishOrder(t EventType, order *model.Order) {
+	orderCopy := *order
+	e.publishEvent(t, &orderCopy)
 }
 
 func (e *Engine) publishSnapshot() {
@@ -335,13 +393,15 @@ func (ec *EngineCoordinator) Stop() {
 	close(ec.eventChan)
 }
 
-func (ec *EngineCoordinator) PlaceOrder(order *model.Order) error {
+// PlaceOrder mengembalikan salinan keadaan order setelah diproses. Objek milik
+// pemanggil tidak diubah dan tidak disimpan engine.
+func (ec *EngineCoordinator) PlaceOrder(order *model.Order) (model.Order, error) {
 	ec.mu.RLock()
 	eng, exists := ec.engines[order.Symbol]
 	ec.mu.RUnlock()
 
 	if !exists {
-		return fmt.Errorf("%w: %s", ErrEngineNotFound, order.Symbol)
+		return model.Order{}, fmt.Errorf("%w: %s", ErrEngineNotFound, order.Symbol)
 	}
 
 	res := make(chan error, 1)
@@ -352,9 +412,10 @@ func (ec *EngineCoordinator) PlaceOrder(order *model.Order) error {
 
 	select {
 	case eng.inChan <- cmd:
-		return <-res
+		err := <-res
+		return cmd.Result, err
 	case <-time.After(5 * time.Second):
-		return errors.New("timeout placing order to matching engine queue")
+		return model.Order{}, errors.New("timeout placing order to matching engine queue")
 	}
 }
 

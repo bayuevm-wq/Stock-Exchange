@@ -204,7 +204,7 @@ func (h *Hub) broadcastEvent(event *matching.EngineEvent) {
 		msgType = "market.orderbook"
 	case matching.EventCandleUpdate:
 		msgType = "market.candles"
-	case matching.EventOrderAccepted, matching.EventOrderCancelled, matching.EventOrderRejected:
+	case matching.EventOrderAccepted, matching.EventOrderUpdated, matching.EventOrderCancelled, matching.EventOrderRejected:
 		msgType = "user.orders"
 	}
 

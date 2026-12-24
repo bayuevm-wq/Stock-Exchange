@@ -65,12 +65,9 @@ func main() {
 				// Avoid blocking if WS hub queue fills up
 			}
 
-			// Forward to API Handler
-			select {
-			case apiEventChan <- event:
-			default:
-				// Avoid blocking
-			}
+			// Forward to API Handler. Event ini memengaruhi saldo dan status
+			// order, jadi tidak boleh dibuang: tunggu kalau antreannya penuh.
+			apiEventChan <- event
 		}
 		close(apiEventChan)
 	}()

@@ -82,7 +82,6 @@ func (pm *PortfolioManager) GetPortfolio(userID int64) (float64, []*model.Positi
 
 	positionsMap, hasPos := pm.positions[userID]
 	var positions []*model.Position
-	unrealizedPnL := 0.0
 	portfolioVal := 0.0
 
 	if hasPos {
@@ -92,12 +91,10 @@ func (pm *PortfolioManager) GetPortfolio(userID int64) (float64, []*model.Positi
 				lastPrice = pos.AverageEntryPrice // Fallback if no last trade
 			}
 
-			// Calculate unrealized PnL: positionQty * (lastPrice - avgEntryPrice)
-			pos.UnrealizedPnL = pos.Quantity * (lastPrice - pos.AverageEntryPrice)
-			unrealizedPnL += pos.UnrealizedPnL
-			portfolioVal += pos.Quantity * lastPrice
-
+			// Hitung di salinan: hanya read lock yang dipegang.
 			copyPos := *pos
+			copyPos.UnrealizedPnL = pos.Quantity * (lastPrice - pos.AverageEntryPrice)
+			portfolioVal += pos.Quantity * lastPrice
 			positions = append(positions, &copyPos)
 		}
 	}
@@ -244,8 +241,7 @@ func (pm *PortfolioManager) GetLeaderboard() []LeaderboardEntry {
 					lastPrice = pos.AverageEntryPrice
 				}
 				portfolioVal += pos.Quantity * lastPrice
-				pos.UnrealizedPnL = pos.Quantity * (lastPrice - pos.AverageEntryPrice)
-				unrealizedPnL += pos.UnrealizedPnL
+				unrealizedPnL += pos.Quantity * (lastPrice - pos.AverageEntryPrice)
 				realizedPnL += pos.RealizedPnL
 			}
 		}
