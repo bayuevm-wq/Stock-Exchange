@@ -114,18 +114,18 @@ func main() {
 	mux.HandleFunc("POST /api/admin/control", apiHandler.HandleAdminControl)
 
 	// Mount authenticated routes under JWTMiddleware
-	mux.Handle("/api/orders", api.JWTMiddleware(tradingMux))
-	mux.Handle("/api/orders/", api.JWTMiddleware(tradingMux))
-	mux.Handle("/api/portfolio", api.JWTMiddleware(tradingMux))
+	mux.Handle("/api/orders", apiHandler.AuthMiddleware(tradingMux))
+	mux.Handle("/api/orders/", apiHandler.AuthMiddleware(tradingMux))
+	mux.Handle("/api/portfolio", apiHandler.AuthMiddleware(tradingMux))
 
 	// WebSocket handler (Auth via token query parameter)
 	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
 		token := r.URL.Query().Get("token")
 		var userID int64 = 0
 		if token != "" {
-			claims, err := api.VerifyToken(token)
+			user, err := apiHandler.Authenticate(token)
 			if err == nil {
-				userID = claims.UserID
+				userID = user.UserID
 			}
 		}
 		// Track connections metric

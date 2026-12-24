@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -37,6 +38,8 @@ type APIHandler struct {
 	// Diisi sebelum StartEventConsumer.
 	Publish func(*matching.EngineEvent)
 
+	bootID string
+
 	mu sync.RWMutex
 }
 
@@ -58,6 +61,7 @@ func NewAPIHandler(coord *matching.EngineCoordinator, pm *risk.PortfolioManager)
 		tradesHistory:    make(map[string][]*model.Trade),
 		candlesMap:       make(map[string][]*model.Candlestick),
 		tickers:          market.NewTracker(),
+		bootID:           rand.Text(),
 	}
 
 	// Create a default system admin/sim bot user
@@ -242,7 +246,7 @@ func (h *APIHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, err := GenerateToken(user.ID, user.Username)
+	token, err := GenerateToken(user.ID, user.Username, h.bootID)
 	if err != nil {
 		http.Error(w, `{"error":"failed to generate token"}`, http.StatusInternalServerError)
 		return
