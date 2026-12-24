@@ -192,7 +192,9 @@ func (e *Engine) publishAccepted(order *model.Order) {
 func (e *Engine) publishFills(fills []fill) {
 	for i := range fills {
 		f := &fills[i]
+		e.snapMu.Lock()
 		e.lastPrice = f.trade.Price
+		e.snapMu.Unlock()
 		trade := f.trade
 		e.publishEvent(EventTrade, &trade)
 		e.publishOrder(EventOrderUpdated, &f.maker)
@@ -514,6 +516,21 @@ func (ec *EngineCoordinator) GetSnapshot(symbol string, depth int) (*model.Order
 	// Wait, we can implement that by modifying `Engine` to have a `latestSnapshot *model.OrderBookSnapshot` and a mutex.
 	// Let's do that! Let's check how we can add this. We can write a custom getter/setter in the engine.
 	return eng.GetLatestSnapshot(), nil
+}
+
+// LastTradePrice mengembalikan 0 bila belum pernah ada transaksi.
+func (ec *EngineCoordinator) LastTradePrice(symbol string) float64 {
+	ec.mu.RLock()
+	eng, exists := ec.engines[symbol]
+	ec.mu.RUnlock()
+
+	if !exists {
+		return 0
+	}
+
+	eng.snapMu.RLock()
+	defer eng.snapMu.RUnlock()
+	return eng.lastPrice
 }
 
 func (e *Engine) GetLatestSnapshot() *model.OrderBookSnapshot {

@@ -19,6 +19,24 @@ type botSymbol struct {
 	symbol string
 }
 
+var startPrices = map[string]float64{
+	"AAPL": 175.0,
+	"MSFT": 415.0,
+	"GOOG": 170.0,
+	"AMZN": 180.0,
+	"TSLA": 175.0,
+}
+
+// maxReferenceMove membatasi perubahan harga acuan per langkah (0,5%).
+const maxReferenceMove = 0.005
+
+func startPrice(symbol string) float64 {
+	if price, ok := startPrices[symbol]; ok {
+		return price
+	}
+	return 100.0
+}
+
 type Simulator struct {
 	coordinator *matching.EngineCoordinator
 	portfolio   *risk.PortfolioManager
@@ -34,6 +52,11 @@ type Simulator struct {
 	botOrders  map[botSymbol][]string // order yang mungkin masih menunggu di book
 	orderMu    sync.Mutex
 	orderIDGen int64
+
+	// Harga acuan bot per saham. Sengaja tidak diambil dari order book, supaya
+	// order pengguna tidak bisa menggeser harga bot.
+	reference map[string]float64
+	refMu     sync.Mutex
 }
 
 func NewSimulator(coord *matching.EngineCoordinator, pm *risk.PortfolioManager, symbols []string) *Simulator {
@@ -42,6 +65,7 @@ func NewSimulator(coord *matching.EngineCoordinator, pm *risk.PortfolioManager, 
 		portfolio:   pm,
 		symbols:     symbols,
 		stopChan:    make(chan struct{}),
+		reference:   make(map[string]float64),
 		botOrders:   make(map[botSymbol][]string),
 	}
 
@@ -88,19 +112,8 @@ func (s *Simulator) Stop() {
 }
 
 func (s *Simulator) seedInitialLiquidity() {
-	startPrices := map[string]float64{
-		"AAPL": 175.0,
-		"MSFT": 415.0,
-		"GOOG": 170.0,
-		"AMZN": 180.0,
-		"TSLA": 175.0,
-	}
-
 	for _, symbol := range s.symbols {
-		price := startPrices[symbol]
-		if price == 0 {
-			price = 100.0
-		}
+		price := startPrice(symbol)
 
 		bot := s.botUsers[0] // MM bot
 
@@ -157,6 +170,30 @@ func (s *Simulator) clearBotOrders(userID int64, symbol string) {
 	}
 }
 
+// referencePrice mengembalikan harga acuan saat ini.
+func (s *Simulator) referencePrice(symbol string) float64 {
+	s.refMu.Lock()
+	defer s.refMu.Unlock()
+	if price, ok := s.reference[symbol]; ok {
+		return price
+	}
+	return startPrice(symbol)
+}
+
+// advanceReference mendekatkan harga acuan ke harga transaksi terakhir, paling
+// banyak maxReferenceMove per langkah.
+func (s *Simulator) advanceReference(symbol string) float64 {
+	price := s.referencePrice(symbol)
+	if last := s.coordinator.LastTradePrice(symbol); last > 0 {
+		limit := price * maxReferenceMove
+		price += max(-limit, min(limit, last-price))
+	}
+	s.refMu.Lock()
+	defer s.refMu.Unlock()
+	s.reference[symbol] = price
+	return price
+}
+
 func (s *Simulator) runMarketMakerBot(symbol string) {
 	defer s.wg.Done()
 
@@ -183,22 +220,9 @@ func (s *Simulator) marketMakerStep(symbol string) {
 	s.clearBotOrders(bot1.ID, symbol)
 	s.clearBotOrders(bot2.ID, symbol)
 
-	// Query current book to find spread/mid price
-	snap, err := s.coordinator.GetSnapshot(symbol, 1)
-	if err != nil {
-		return
-	}
+	midPrice := s.advanceReference(symbol)
 
-	midPrice := 100.0
-	if len(snap.Bids) > 0 && len(snap.Asks) > 0 {
-		midPrice = (snap.Bids[0].Price + snap.Asks[0].Price) / 2
-	} else if len(snap.Bids) > 0 {
-		midPrice = snap.Bids[0].Price
-	} else if len(snap.Asks) > 0 {
-		midPrice = snap.Asks[0].Price
-	}
-
-	// Place new layered bids/asks around mid-price
+	// Place new layered bids/asks around the reference price
 	for i := 1; i <= 5; i++ {
 		offset := float64(i) * (0.05 + rand.Float64()*0.10)
 		qty := 10.0 + rand.Float64()*200.0
@@ -298,12 +322,7 @@ func (s *Simulator) trendStep(symbol string, prevPrice *float64) {
 	// Batalkan sisa order langkah sebelumnya.
 	s.clearBotOrders(bot.ID, symbol)
 
-	snap, err := s.coordinator.GetSnapshot(symbol, 1)
-	if err != nil || len(snap.Bids) == 0 || len(snap.Asks) == 0 {
-		return
-	}
-
-	midPrice := (snap.Bids[0].Price + snap.Asks[0].Price) / 2
+	midPrice := s.referencePrice(symbol)
 	if *prevPrice == 0 {
 		*prevPrice = midPrice
 		return
