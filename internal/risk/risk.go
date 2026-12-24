@@ -3,6 +3,7 @@ package risk
 import (
 	"errors"
 	"fmt"
+	"math/bits"
 	"sort"
 	"sync"
 
@@ -13,26 +14,60 @@ var (
 	ErrInsufficientBalance  = errors.New("insufficient cash balance for buy order")
 	ErrInsufficientPosition = errors.New("insufficient position quantity for sell order")
 	ErrOrderExceedsLimit    = errors.New("order quantity exceeds maximum allowed limit")
-	ErrInvalidOrderPrice    = errors.New("order price must be strictly positive")
-	ErrInvalidQuantity      = errors.New("order quantity must be strictly positive")
+	ErrInvalidOrderPrice    = errors.New("order price must be between $0.01 and $1,000,000.00")
+	ErrInvalidQuantity      = errors.New("order quantity must be at least 1 share")
 )
 
-const MaxOrderQuantity = 1000000.0 // Max 1,000,000 shares per order
+// Batas order. Hasil kali keduanya (1e14 sen) jauh di bawah batas int64.
+const (
+	MaxOrderQuantity = 1_000_000   // lembar per order
+	MaxPriceCents    = 100_000_000 // $1.000.000
+)
+
+// ValidateAmounts memeriksa jumlah dan harga sebuah order baru atau perubahan.
+// Harga 0 berarti tidak diisi, dan hanya sah bila harganya memang tidak wajib.
+func ValidateAmounts(orderType model.OrderType, quantity, priceCents, stopPriceCents int64) error {
+	if quantity < 1 {
+		return ErrInvalidQuantity
+	}
+	if quantity > MaxOrderQuantity {
+		return ErrOrderExceedsLimit
+	}
+	valid := func(cents int64, required bool) bool {
+		return (cents >= 1 && cents <= MaxPriceCents) || (cents == 0 && !required)
+	}
+	if !valid(priceCents, orderType == model.OrderTypeLimit) || !valid(stopPriceCents, orderType == model.OrderTypeStop) {
+		return ErrInvalidOrderPrice
+	}
+	return nil
+}
+
+// releasedCost adalah bagian total biaya yang keluar saat sold dari held lembar
+// dijual, dibulatkan ke bawah. Penjualan terakhir membawa seluruh sisanya.
+// Hasil kali antaranya bisa melampaui int64, jadi dihitung 128 bit.
+func releasedCost(costBasisCents, sold, held int64) int64 {
+	if sold >= held {
+		return costBasisCents
+	}
+	hi, lo := bits.Mul64(uint64(costBasisCents), uint64(sold))
+	quotient, _ := bits.Div64(hi, lo, uint64(held))
+	return int64(quotient)
+}
 
 type LeaderboardEntry struct {
-	UserID         int64   `json:"user_id"`
-	Username       string  `json:"username"`
-	Balance        float64 `json:"balance"`
-	PortfolioValue float64 `json:"portfolio_value"`
-	TotalEquity    float64 `json:"total_equity"`
-	RealizedPnL    float64 `json:"realized_pnl"`
-	UnrealizedPnL  float64 `json:"unrealized_pnl"`
+	UserID              int64  `json:"user_id"`
+	Username            string `json:"username"`
+	BalanceCents        int64  `json:"balance_cents"`
+	PortfolioValueCents int64  `json:"portfolio_value_cents"`
+	TotalEquityCents    int64  `json:"total_equity_cents"`
+	RealizedPnLCents    int64  `json:"realized_pnl_cents"`
+	UnrealizedPnLCents  int64  `json:"unrealized_pnl_cents"`
 }
 
 type PortfolioManager struct {
 	users      map[int64]*model.User
 	positions  map[int64]map[string]*model.Position
-	lastPrices map[string]float64
+	lastPrices map[string]int64
 	mu         sync.RWMutex
 }
 
@@ -40,7 +75,7 @@ func NewPortfolioManager() *PortfolioManager {
 	return &PortfolioManager{
 		users:      make(map[int64]*model.User),
 		positions:  make(map[int64]map[string]*model.Position),
-		lastPrices: make(map[string]float64),
+		lastPrices: make(map[string]int64),
 	}
 }
 
@@ -65,13 +100,13 @@ func (pm *PortfolioManager) GetUser(userID int64) (*model.User, bool) {
 	return &copyUser, true
 }
 
-func (pm *PortfolioManager) UpdateLastPrice(symbol string, price float64) {
+func (pm *PortfolioManager) UpdateLastPrice(symbol string, priceCents int64) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
-	pm.lastPrices[symbol] = price
+	pm.lastPrices[symbol] = priceCents
 }
 
-func (pm *PortfolioManager) GetPortfolio(userID int64) (float64, []*model.Position, float64, error) {
+func (pm *PortfolioManager) GetPortfolio(userID int64) (int64, []*model.Position, int64, error) {
 	pm.mu.RLock()
 	defer pm.mu.RUnlock()
 
@@ -82,39 +117,38 @@ func (pm *PortfolioManager) GetPortfolio(userID int64) (float64, []*model.Positi
 
 	positionsMap, hasPos := pm.positions[userID]
 	var positions []*model.Position
-	portfolioVal := 0.0
+	portfolioVal := int64(0)
 
 	if hasPos {
 		for _, pos := range positionsMap {
-			lastPrice, hasPrice := pm.lastPrices[pos.Symbol]
-			if !hasPrice {
-				lastPrice = pos.AverageEntryPrice // Fallback if no last trade
-			}
-
 			// Hitung di salinan: hanya read lock yang dipegang.
 			copyPos := *pos
-			copyPos.UnrealizedPnL = pos.Quantity * (lastPrice - pos.AverageEntryPrice)
-			portfolioVal += pos.Quantity * lastPrice
+			value := pm.marketValue(pos)
+			copyPos.UnrealizedPnLCents = value - pos.CostBasisCents
+			portfolioVal += value
 			positions = append(positions, &copyPos)
 		}
 	}
 
-	totalEquity := user.Balance + portfolioVal
-	return user.Balance, positions, totalEquity, nil
+	totalEquity := user.BalanceCents + portfolioVal
+	return user.BalanceCents, positions, totalEquity, nil
+}
+
+// marketValue menilai posisi pada harga transaksi terakhir. Tanpa transaksi,
+// nilainya sebesar biayanya. Pemanggil memegang pm.mu.
+func (pm *PortfolioManager) marketValue(pos *model.Position) int64 {
+	if last, ok := pm.lastPrices[pos.Symbol]; ok {
+		return pos.Quantity * last
+	}
+	return pos.CostBasisCents
 }
 
 // PreTradeCheck validates that the user can place this order.
-// For BUY limit orders, we check if they have enough balance: Price * Quantity.
+// For BUY limit orders, we check if they have enough balance: price * quantity.
 // For SELL limit/market orders, we check if they have enough shares in their position.
-func (pm *PortfolioManager) PreTradeCheck(order *model.Order, bestAsk float64) error {
-	if order.Quantity <= 0 {
-		return ErrInvalidQuantity
-	}
-	if order.Quantity > MaxOrderQuantity {
-		return ErrOrderExceedsLimit
-	}
-	if order.Type == model.OrderTypeLimit && order.Price <= 0 {
-		return ErrInvalidOrderPrice
+func (pm *PortfolioManager) PreTradeCheck(order *model.Order, bestAskCents int64) error {
+	if err := ValidateAmounts(order.Type, order.Quantity, order.PriceCents, order.StopPriceCents); err != nil {
+		return err
 	}
 
 	pm.mu.RLock()
@@ -126,23 +160,19 @@ func (pm *PortfolioManager) PreTradeCheck(order *model.Order, bestAsk float64) e
 	}
 
 	if order.Side == model.SideBuy {
-		var requiredCash float64
-		if order.Type == model.OrderTypeLimit {
-			requiredCash = order.Price * order.Quantity
-		} else {
+		price := order.PriceCents
+		if order.Type != model.OrderTypeLimit && price == 0 {
 			// Market Buy requires estimated cash based on the best ask price
-			price := order.Price
-			if price <= 0 {
-				price = bestAsk
-			}
+			price = bestAskCents
 			if price <= 0 {
 				return errors.New("cannot place market buy order; no ask liquidity available")
 			}
-			requiredCash = price * order.Quantity
 		}
+		requiredCash := price * order.Quantity
 
-		if user.Balance < requiredCash {
-			return fmt.Errorf("%w (has: $%.2f, needs: $%.2f)", ErrInsufficientBalance, user.Balance, requiredCash)
+		if user.BalanceCents < requiredCash {
+			return fmt.Errorf("%w (has: %s, needs: %s)", ErrInsufficientBalance,
+				model.FormatCents(user.BalanceCents), model.FormatCents(requiredCash))
 		}
 	} else {
 		// Sell Order checks positions
@@ -153,71 +183,55 @@ func (pm *PortfolioManager) PreTradeCheck(order *model.Order, bestAsk float64) e
 
 		pos, exists := userPositions[order.Symbol]
 		if !exists || pos.Quantity < order.Quantity {
-			hasQty := 0.0
+			hasQty := int64(0)
 			if exists {
 				hasQty = pos.Quantity
 			}
-			return fmt.Errorf("%w (has: %.2f, needs: %.2f)", ErrInsufficientPosition, hasQty, order.Quantity)
+			return fmt.Errorf("%w (has: %d, needs: %d)", ErrInsufficientPosition, hasQty, order.Quantity)
 		}
 	}
 
 	return nil
 }
 
-// ProcessTradeUpdates updates balances, position quantities, average costs, and realized PnL.
+// ProcessTradeUpdates updates balances, position quantities, cost basis, and realized PnL.
 func (pm *PortfolioManager) ProcessTradeUpdates(trade *model.Trade) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 
 	// Update last price
-	pm.lastPrices[trade.Symbol] = trade.Price
+	pm.lastPrices[trade.Symbol] = trade.PriceCents
+	tradeValue := trade.PriceCents * trade.Quantity
 
 	// 1. Process Buyer
 	buyer, hasBuyer := pm.users[trade.BuyerID]
 	if hasBuyer {
-		tradeValue := trade.Price * trade.Quantity
-		buyer.Balance -= tradeValue
+		buyer.BalanceCents -= tradeValue
 
 		buyerPosMap := pm.positions[trade.BuyerID]
 		pos, exists := buyerPosMap[trade.Symbol]
 		if !exists {
-			pos = &model.Position{
-				UserID:            trade.BuyerID,
-				Symbol:            trade.Symbol,
-				Quantity:          0,
-				AverageEntryPrice: 0,
-				RealizedPnL:       0,
-				UnrealizedPnL:     0,
-			}
+			pos = &model.Position{UserID: trade.BuyerID, Symbol: trade.Symbol}
 			buyerPosMap[trade.Symbol] = pos
 		}
 
-		// Calculate new average entry price
-		oldQty := pos.Quantity
-		oldAvg := pos.AverageEntryPrice
 		pos.Quantity += trade.Quantity
-		pos.AverageEntryPrice = ((oldQty * oldAvg) + (trade.Quantity * trade.Price)) / pos.Quantity
+		pos.CostBasisCents += tradeValue
 	}
 
 	// 2. Process Seller
 	seller, hasSeller := pm.users[trade.SellerID]
 	if hasSeller {
-		tradeValue := trade.Price * trade.Quantity
-		seller.Balance += tradeValue
+		seller.BalanceCents += tradeValue
 
 		sellerPosMap := pm.positions[trade.SellerID]
 		pos, exists := sellerPosMap[trade.Symbol]
 		if exists {
-			// Realized PnL is based on the average cost of the seller
-			realizedPnL := trade.Quantity * (trade.Price - pos.AverageEntryPrice)
-			pos.RealizedPnL += realizedPnL
-			pos.Quantity -= trade.Quantity
-
-			// If position is closed, reset average price
-			if pos.Quantity <= 0 {
-				pos.Quantity = 0
-				pos.AverageEntryPrice = 0
-			}
+			// Laba terealisasi = hasil jual dikurangi biaya yang keluar.
+			released := releasedCost(pos.CostBasisCents, trade.Quantity, pos.Quantity)
+			pos.RealizedPnLCents += tradeValue - released
+			pos.CostBasisCents -= released
+			pos.Quantity = max(pos.Quantity-trade.Quantity, 0)
 		}
 	}
 }
@@ -230,37 +244,28 @@ func (pm *PortfolioManager) GetLeaderboard() []LeaderboardEntry {
 	var entries []LeaderboardEntry
 
 	for id, u := range pm.users {
-		portfolioVal := 0.0
-		unrealizedPnL := 0.0
-		realizedPnL := 0.0
+		var portfolioVal, unrealizedPnL, realizedPnL int64
 
-		if userPositions, exists := pm.positions[id]; exists {
-			for _, pos := range userPositions {
-				lastPrice, hasPrice := pm.lastPrices[pos.Symbol]
-				if !hasPrice {
-					lastPrice = pos.AverageEntryPrice
-				}
-				portfolioVal += pos.Quantity * lastPrice
-				unrealizedPnL += pos.Quantity * (lastPrice - pos.AverageEntryPrice)
-				realizedPnL += pos.RealizedPnL
-			}
+		for _, pos := range pm.positions[id] {
+			value := pm.marketValue(pos)
+			portfolioVal += value
+			unrealizedPnL += value - pos.CostBasisCents
+			realizedPnL += pos.RealizedPnLCents
 		}
 
-		totalEquity := u.Balance + portfolioVal
-
 		entries = append(entries, LeaderboardEntry{
-			UserID:         u.ID,
-			Username:       u.Username,
-			Balance:        u.Balance,
-			PortfolioValue: portfolioVal,
-			TotalEquity:    totalEquity,
-			RealizedPnL:    realizedPnL,
-			UnrealizedPnL:  unrealizedPnL,
+			UserID:              u.ID,
+			Username:            u.Username,
+			BalanceCents:        u.BalanceCents,
+			PortfolioValueCents: portfolioVal,
+			TotalEquityCents:    u.BalanceCents + portfolioVal,
+			RealizedPnLCents:    realizedPnL,
+			UnrealizedPnLCents:  unrealizedPnL,
 		})
 	}
 
 	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].TotalEquity > entries[j].TotalEquity
+		return entries[i].TotalEquityCents > entries[j].TotalEquityCents
 	})
 
 	return entries

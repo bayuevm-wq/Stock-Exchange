@@ -20,9 +20,9 @@ func TestOrderBookDepth(t *testing.T) {
 	defer coord.Stop()
 	for i := range 25 {
 		coord.PlaceOrder(&model.Order{ID: fmt.Sprint("B", i), UserID: 1, Symbol: "AAPL",
-			Side: model.SideBuy, Type: model.OrderTypeLimit, Price: float64(100 - i), Quantity: 1})
+			Side: model.SideBuy, Type: model.OrderTypeLimit, PriceCents: int64(10000 - 100*i), Quantity: 1})
 		coord.PlaceOrder(&model.Order{ID: fmt.Sprint("S", i), UserID: 1, Symbol: "AAPL",
-			Side: model.SideSell, Type: model.OrderTypeLimit, Price: float64(101 + i), Quantity: 1})
+			Side: model.SideSell, Type: model.OrderTypeLimit, PriceCents: int64(10100 + 100*i), Quantity: 1})
 	}
 
 	for query, want := range map[string]int{"": 20, "?depth=3": 3, "?depth=100": 20, "?depth=0": 1, "?depth=-5": 1, "?depth=x": 20} {

@@ -9,34 +9,34 @@ import (
 
 const userID = 999
 
-func userOrder(coord *matching.EngineCoordinator, id string, side model.Side, price float64) {
+func userOrder(coord *matching.EngineCoordinator, id string, side model.Side, priceCents int64) {
 	coord.PlaceOrder(&model.Order{ID: id, UserID: userID, Symbol: "MSFT", Side: side,
-		Type: model.OrderTypeLimit, Price: price, Quantity: 1})
+		Type: model.OrderTypeLimit, PriceCents: priceCents, Quantity: 1})
 }
 
 // botsStayNear menjalankan bot di book tanpa order awal dan menuntut semua
 // harga transaksi serta ask terbaik tetap di sekitar harga awal MSFT.
 func botsStayNear(t *testing.T, sim *Simulator, coord *matching.EngineCoordinator, events chan *matching.EngineEvent) {
 	t.Helper()
-	const low, high = 415 * 0.97, 415 * 1.03
-	var prev float64
+	const low, high = 41500 * 97 / 100, 41500 * 103 / 100
+	var prev int64
 	for step := range 100 {
 		sim.marketMakerStep("MSFT")
 		snap, err := coord.GetSnapshot("MSFT", 1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(snap.Asks) > 0 && snap.Asks[0].Price < low {
-			t.Fatalf("langkah %d: bot menjual di %.2f", step, snap.Asks[0].Price)
+		if len(snap.Asks) > 0 && snap.Asks[0].PriceCents < low {
+			t.Fatalf("langkah %d: bot menjual di %d sen", step, snap.Asks[0].PriceCents)
 		}
-		if len(snap.Bids) > 0 && snap.Bids[0].Price > high {
-			t.Fatalf("langkah %d: bot membeli di %.2f", step, snap.Bids[0].Price)
+		if len(snap.Bids) > 0 && snap.Bids[0].PriceCents > high {
+			t.Fatalf("langkah %d: bot membeli di %d sen", step, snap.Bids[0].PriceCents)
 		}
 		sim.noiseStep("MSFT")
 		sim.trendStep("MSFT", &prev)
 		for _, ev := range drain(events) {
-			if trade, ok := ev.Data.(*model.Trade); ok && (trade.Price < low || trade.Price > high) {
-				t.Fatalf("langkah %d: transaksi di %.2f", step, trade.Price)
+			if trade, ok := ev.Data.(*model.Trade); ok && (trade.PriceCents < low || trade.PriceCents > high) {
+				t.Fatalf("langkah %d: transaksi di %d sen", step, trade.PriceCents)
 			}
 		}
 	}
@@ -44,37 +44,38 @@ func botsStayNear(t *testing.T, sim *Simulator, coord *matching.EngineCoordinato
 
 func TestUserBidDoesNotMoveBotPrices(t *testing.T) {
 	sim, coord, events := newTestSimulator(t, []string{"MSFT"})
-	userOrder(coord, "U1", model.SideBuy, 1)
+	userOrder(coord, "U1", model.SideBuy, 100) // $1
 	botsStayNear(t, sim, coord, events)
 }
 
 func TestUserAskDoesNotMoveBotPrices(t *testing.T) {
 	sim, coord, events := newTestSimulator(t, []string{"MSFT"})
-	userOrder(coord, "U1", model.SideSell, 10000)
+	userOrder(coord, "U1", model.SideSell, 1_000_000) // $10.000
 	botsStayNear(t, sim, coord, events)
 }
 
 // Harga acuan mengikuti transaksi, tetapi paling banyak 0,5% per langkah.
 func TestReferenceFollowsTradesSlowly(t *testing.T) {
 	sim, coord, _ := newTestSimulator(t, []string{"MSFT"})
-	userOrder(coord, "U1", model.SideSell, 500)
-	userOrder(coord, "U2", model.SideBuy, 500)
+	userOrder(coord, "U1", model.SideSell, 50000)
+	userOrder(coord, "U2", model.SideBuy, 50000)
 
 	sim.marketMakerStep("MSFT")
-	if got, want := sim.referencePrice("MSFT"), 415*1.005; got < want-0.001 || got > want+0.001 {
-		t.Errorf("harga acuan = %.3f, seharusnya %.3f", got, want)
+	// 0,5% dari 41500 sen adalah 207,5; dibulatkan ke bawah.
+	if got, want := sim.referencePrice("MSFT"), int64(41707); got != want {
+		t.Errorf("harga acuan = %d sen, seharusnya %d", got, want)
 	}
 }
 
 // Order pengguna bukan sinyal bagi bot trend.
 func TestTrendBotIgnoresUserOrders(t *testing.T) {
 	sim, coord, _ := newTestSimulator(t, []string{"MSFT"})
-	userOrder(coord, "U1", model.SideBuy, 1)
-	userOrder(coord, "U2", model.SideSell, 500)
+	userOrder(coord, "U1", model.SideBuy, 100)
+	userOrder(coord, "U2", model.SideSell, 50000)
 
-	var prev float64
+	var prev int64
 	sim.trendStep("MSFT", &prev)
-	userOrder(coord, "U3", model.SideBuy, 400)
+	userOrder(coord, "U3", model.SideBuy, 40000)
 	sim.trendStep("MSFT", &prev)
 
 	counts, err := coord.OrdersByUser("MSFT")

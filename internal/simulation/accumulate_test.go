@@ -34,7 +34,7 @@ func TestBotOrdersDoNotAccumulate(t *testing.T) {
 
 	// 20 order awal + 10 order market maker + 1 order trend per saham.
 	const limit = 31
-	prev := map[string]*float64{"AAPL": new(float64), "MSFT": new(float64)}
+	prev := map[string]*int64{"AAPL": new(int64), "MSFT": new(int64)}
 	for step := range 200 {
 		for _, symbol := range symbols {
 			sim.marketMakerStep(symbol)

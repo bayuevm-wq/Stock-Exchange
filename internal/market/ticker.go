@@ -16,12 +16,12 @@ const window = 24 * time.Hour
 // bucket merangkum transaksi satu menit, jadi ketelitian rentang satu menit.
 type bucket struct {
 	minute                         time.Time
-	open, high, low, close, volume float64
+	open, high, low, close, volume int64
 }
 
 type series struct {
 	buckets []bucket
-	last    float64
+	last    int64
 	lastAt  time.Time
 }
 
@@ -45,16 +45,16 @@ func (t *Tracker) Add(trade model.Trade) model.MarketTicker {
 		s = &series{}
 		t.series[trade.Symbol] = s
 	}
-	s.last, s.lastAt = trade.Price, trade.ExecutedAt
+	s.last, s.lastAt = trade.PriceCents, trade.ExecutedAt
 
 	minute := trade.ExecutedAt.Truncate(time.Minute)
 	if n := len(s.buckets); n > 0 && !minute.After(s.buckets[n-1].minute) {
 		b := &s.buckets[n-1]
-		b.high, b.low = max(b.high, trade.Price), min(b.low, trade.Price)
-		b.close = trade.Price
+		b.high, b.low = max(b.high, trade.PriceCents), min(b.low, trade.PriceCents)
+		b.close = trade.PriceCents
 		b.volume += trade.Quantity
 	} else {
-		s.buckets = append(s.buckets, bucket{minute, trade.Price, trade.Price, trade.Price, trade.Price, trade.Quantity})
+		s.buckets = append(s.buckets, bucket{minute, trade.PriceCents, trade.PriceCents, trade.PriceCents, trade.PriceCents, trade.Quantity})
 	}
 	return t.ticker(trade.Symbol)
 }
@@ -96,8 +96,8 @@ func (t *Tracker) ticker(symbol string) model.MarketTicker {
 	}
 	s.buckets = s.buckets[old:]
 
-	last, lastAt, volume := s.last, s.lastAt, 0.0
-	ticker.LastPrice, ticker.Timestamp, ticker.Volume = &last, &lastAt, &volume
+	last, lastAt, volume := s.last, s.lastAt, int64(0)
+	ticker.LastPriceCents, ticker.Timestamp, ticker.Volume = &last, &lastAt, &volume
 	if len(s.buckets) == 0 {
 		return ticker // tidak ada transaksi dalam rentang: volume memang 0
 	}
@@ -108,8 +108,8 @@ func (t *Tracker) ticker(symbol string) model.MarketTicker {
 		volume += b.volume
 	}
 	change := last - open
-	percent := change / open * 100
-	ticker.PriceChange, ticker.PercentChange = &change, &percent
-	ticker.High, ticker.Low = &high, &low
+	percent := float64(change) / float64(open) * 100
+	ticker.PriceChangeCents, ticker.PercentChange = &change, &percent
+	ticker.HighCents, ticker.LowCents = &high, &low
 	return ticker
 }

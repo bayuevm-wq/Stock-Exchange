@@ -4,7 +4,6 @@ import (
 	"container/list"
 	"errors"
 	"fmt"
-	"math"
 	"time"
 
 	"github.com/antigravity/exchange/internal/model"
@@ -20,8 +19,8 @@ type OrderBook struct {
 	bids      *AVLTree
 	asks      *AVLTree
 	ordersMap map[string]*list.Element // maps OrderID to list element
-	bidsMap   map[float64]*Limit       // fast lookup for price level to Limit
-	asksMap   map[float64]*Limit       // fast lookup for price level to Limit
+	bidsMap   map[int64]*Limit         // fast lookup for price level to Limit
+	asksMap   map[int64]*Limit         // fast lookup for price level to Limit
 
 	// OnFill dipanggil di goroutine pemilik order book, tepat setelah satu
 	// transaksi mengubah maker dan taker. Penerima harus menyalin datanya.
@@ -34,15 +33,15 @@ func NewOrderBook(symbol string) *OrderBook {
 		bids:      NewAVLTree(),
 		asks:      NewAVLTree(),
 		ordersMap: make(map[string]*list.Element),
-		bidsMap:   make(map[float64]*Limit),
-		asksMap:   make(map[float64]*Limit),
+		bidsMap:   make(map[int64]*Limit),
+		asksMap:   make(map[int64]*Limit),
 	}
 }
 
 // GetSpread returns the bestBid, bestAsk, and the spread.
-func (ob *OrderBook) GetSpread() (float64, float64, float64) {
-	bestBid := 0.0
-	bestAsk := 0.0
+func (ob *OrderBook) GetSpread() (int64, int64, int64) {
+	bestBid := int64(0)
+	bestAsk := int64(0)
 
 	if bidLimit := ob.bids.Max(); bidLimit != nil {
 		bestBid = bidLimit.Price
@@ -51,7 +50,7 @@ func (ob *OrderBook) GetSpread() (float64, float64, float64) {
 		bestAsk = askLimit.Price
 	}
 
-	spread := 0.0
+	spread := int64(0)
 	if bestBid > 0 && bestAsk > 0 {
 		spread = bestAsk - bestBid
 	}
@@ -64,7 +63,7 @@ func (ob *OrderBook) AddOrder(order *model.Order) ([]*model.Trade, error) {
 	if order.Quantity <= 0 {
 		return nil, fmt.Errorf("%w: quantity must be positive", ErrInvalidOrder)
 	}
-	if order.Type == model.OrderTypeLimit && order.Price <= 0 {
+	if order.Type == model.OrderTypeLimit && order.PriceCents <= 0 {
 		return nil, fmt.Errorf("%w: price must be positive for limit orders", ErrInvalidOrder)
 	}
 
@@ -94,7 +93,7 @@ func (ob *OrderBook) matchBuyOrder(order *model.Order) []*model.Trade {
 		}
 
 		// For limit orders, we cannot buy if the lowest ask price is higher than our buy price
-		if order.Type == model.OrderTypeLimit && bestAskLimit.Price > order.Price {
+		if order.Type == model.OrderTypeLimit && bestAskLimit.Price > order.PriceCents {
 			break
 		}
 
@@ -106,7 +105,7 @@ func (ob *OrderBook) matchBuyOrder(order *model.Order) []*model.Trade {
 
 			remIncoming := order.Quantity - order.FilledQuantity
 			remMatched := matchedOrder.Quantity - matchedOrder.FilledQuantity
-			execQty := math.Min(remIncoming, remMatched)
+			execQty := min(remIncoming, remMatched)
 
 			// Execute trade
 			trade := &model.Trade{
@@ -114,7 +113,7 @@ func (ob *OrderBook) matchBuyOrder(order *model.Order) []*model.Trade {
 				BuyerID:       order.UserID,
 				SellerID:      matchedOrder.UserID,
 				Symbol:        ob.Symbol,
-				Price:         matchedOrder.Price, // Executed at maker's price
+				PriceCents:    matchedOrder.PriceCents, // Executed at maker's price
 				Quantity:      execQty,
 				BuyerOrderID:  order.ID,
 				SellerOrderID: matchedOrder.ID,
@@ -158,11 +157,11 @@ func (ob *OrderBook) matchBuyOrder(order *model.Order) []*model.Trade {
 
 	// If the order is a LIMIT order and not fully filled, add it to the bids book
 	if order.Type == model.OrderTypeLimit && order.Quantity-order.FilledQuantity > 0 {
-		limit, exists := ob.bidsMap[order.Price]
+		limit, exists := ob.bidsMap[order.PriceCents]
 		if !exists {
-			limit = NewLimit(order.Price)
-			ob.bids.Insert(order.Price, limit)
-			ob.bidsMap[order.Price] = limit
+			limit = NewLimit(order.PriceCents)
+			ob.bids.Insert(order.PriceCents, limit)
+			ob.bidsMap[order.PriceCents] = limit
 		}
 		element := limit.Orders.PushBack(order)
 		limit.TotalQuantity += (order.Quantity - order.FilledQuantity)
@@ -186,7 +185,7 @@ func (ob *OrderBook) matchSellOrder(order *model.Order) []*model.Trade {
 		}
 
 		// For limit orders, we cannot sell if the highest bid price is lower than our sell price
-		if order.Type == model.OrderTypeLimit && bestBidLimit.Price < order.Price {
+		if order.Type == model.OrderTypeLimit && bestBidLimit.Price < order.PriceCents {
 			break
 		}
 
@@ -198,7 +197,7 @@ func (ob *OrderBook) matchSellOrder(order *model.Order) []*model.Trade {
 
 			remIncoming := order.Quantity - order.FilledQuantity
 			remMatched := matchedOrder.Quantity - matchedOrder.FilledQuantity
-			execQty := math.Min(remIncoming, remMatched)
+			execQty := min(remIncoming, remMatched)
 
 			// Execute trade
 			trade := &model.Trade{
@@ -206,7 +205,7 @@ func (ob *OrderBook) matchSellOrder(order *model.Order) []*model.Trade {
 				BuyerID:       matchedOrder.UserID,
 				SellerID:      order.UserID,
 				Symbol:        ob.Symbol,
-				Price:         matchedOrder.Price, // Executed at maker's price
+				PriceCents:    matchedOrder.PriceCents, // Executed at maker's price
 				Quantity:      execQty,
 				BuyerOrderID:  matchedOrder.ID,
 				SellerOrderID: order.ID,
@@ -250,11 +249,11 @@ func (ob *OrderBook) matchSellOrder(order *model.Order) []*model.Trade {
 
 	// If the order is a LIMIT order and not fully filled, add it to the asks book
 	if order.Type == model.OrderTypeLimit && order.Quantity-order.FilledQuantity > 0 {
-		limit, exists := ob.asksMap[order.Price]
+		limit, exists := ob.asksMap[order.PriceCents]
 		if !exists {
-			limit = NewLimit(order.Price)
-			ob.asks.Insert(order.Price, limit)
-			ob.asksMap[order.Price] = limit
+			limit = NewLimit(order.PriceCents)
+			ob.asks.Insert(order.PriceCents, limit)
+			ob.asksMap[order.PriceCents] = limit
 		}
 		element := limit.Orders.PushBack(order)
 		limit.TotalQuantity += (order.Quantity - order.FilledQuantity)
@@ -278,23 +277,23 @@ func (ob *OrderBook) CancelOrder(orderID string) bool {
 	remQty := order.Quantity - order.FilledQuantity
 
 	if order.Side == model.SideBuy {
-		limit, exists := ob.bidsMap[order.Price]
+		limit, exists := ob.bidsMap[order.PriceCents]
 		if exists {
 			limit.Orders.Remove(elem)
 			limit.TotalQuantity -= remQty
 			if limit.Orders.Len() == 0 {
-				ob.bids.Remove(order.Price)
-				delete(ob.bidsMap, order.Price)
+				ob.bids.Remove(order.PriceCents)
+				delete(ob.bidsMap, order.PriceCents)
 			}
 		}
 	} else {
-		limit, exists := ob.asksMap[order.Price]
+		limit, exists := ob.asksMap[order.PriceCents]
 		if exists {
 			limit.Orders.Remove(elem)
 			limit.TotalQuantity -= remQty
 			if limit.Orders.Len() == 0 {
-				ob.asks.Remove(order.Price)
-				delete(ob.asksMap, order.Price)
+				ob.asks.Remove(order.PriceCents)
+				delete(ob.asksMap, order.PriceCents)
 			}
 		}
 	}
@@ -305,7 +304,7 @@ func (ob *OrderBook) CancelOrder(orderID string) bool {
 }
 
 // ModifyOrder modifies an order by cancelling and replacing it to preserve price-time priority.
-func (ob *OrderBook) ModifyOrder(orderID string, newPrice, newQuantity float64) ([]*model.Trade, error) {
+func (ob *OrderBook) ModifyOrder(orderID string, newPriceCents, newQuantity int64) ([]*model.Trade, error) {
 	elem, exists := ob.ordersMap[orderID]
 	if !exists {
 		return nil, ErrOrderNotFound
@@ -320,7 +319,7 @@ func (ob *OrderBook) ModifyOrder(orderID string, newPrice, newQuantity float64) 
 		Symbol:         oldOrder.Symbol,
 		Side:           oldOrder.Side,
 		Type:           oldOrder.Type,
-		Price:          newPrice,
+		PriceCents:     newPriceCents,
 		Quantity:       newQuantity,
 		FilledQuantity: 0,
 		Status:         model.StatusPending,
@@ -357,17 +356,17 @@ func (ob *OrderBook) GetSnapshot(depth int) *model.OrderBookSnapshot {
 
 	for i := 0; i < len(bids) && i < depth; i++ {
 		snapshot.Bids = append(snapshot.Bids, model.PriceLevel{
-			Price:    bids[i].Price,
-			Quantity: bids[i].TotalQuantity,
-			Orders:   bids[i].Orders.Len(),
+			PriceCents: bids[i].Price,
+			Quantity:   bids[i].TotalQuantity,
+			Orders:     bids[i].Orders.Len(),
 		})
 	}
 
 	for i := 0; i < len(asks) && i < depth; i++ {
 		snapshot.Asks = append(snapshot.Asks, model.PriceLevel{
-			Price:    asks[i].Price,
-			Quantity: asks[i].TotalQuantity,
-			Orders:   asks[i].Orders.Len(),
+			PriceCents: asks[i].Price,
+			Quantity:   asks[i].TotalQuantity,
+			Orders:     asks[i].Orders.Len(),
 		})
 	}
 
@@ -384,12 +383,12 @@ func (ob *OrderBook) GetOrder(orderID string) (*model.Order, bool) {
 }
 
 // Volume returns total active bids volume and asks volume.
-func (ob *OrderBook) TotalVolume() (float64, float64) {
-	bidVol := 0.0
+func (ob *OrderBook) TotalVolume() (int64, int64) {
+	bidVol := int64(0)
 	for _, l := range ob.bidsMap {
 		bidVol += l.TotalQuantity
 	}
-	askVol := 0.0
+	askVol := int64(0)
 	for _, l := range ob.asksMap {
 		askVol += l.TotalQuantity
 	}

@@ -21,9 +21,9 @@ func drain(ch chan *EngineEvent) []*EngineEvent {
 	}
 }
 
-func place(t *testing.T, ec *EngineCoordinator, id string, user int64, side model.Side, typ model.OrderType, price, qty float64) {
+func place(t *testing.T, ec *EngineCoordinator, id string, user int64, side model.Side, typ model.OrderType, priceCents, qty int64) {
 	t.Helper()
-	ec.PlaceOrder(&model.Order{ID: id, UserID: user, Symbol: "AAPL", Side: side, Type: typ, Price: price, Quantity: qty})
+	ec.PlaceOrder(&model.Order{ID: id, UserID: user, Symbol: "AAPL", Side: side, Type: typ, PriceCents: priceCents, Quantity: qty})
 }
 
 // Data di event tidak boleh berubah setelah event dikirim.
@@ -32,9 +32,9 @@ func TestEventsCarryCopies(t *testing.T) {
 	ec.Start()
 	defer ec.Stop()
 
-	place(t, ec, "S1", 1, model.SideSell, model.OrderTypeLimit, 150, 10)
+	place(t, ec, "S1", 1, model.SideSell, model.OrderTypeLimit, 15000, 10)
 	first := drain(ch)
-	place(t, ec, "B1", 2, model.SideBuy, model.OrderTypeLimit, 150, 3)
+	place(t, ec, "B1", 2, model.SideBuy, model.OrderTypeLimit, 15000, 3)
 	second := drain(ch)
 	var candle *model.Candlestick
 	for _, ev := range second {
@@ -42,7 +42,7 @@ func TestEventsCarryCopies(t *testing.T) {
 			candle = ev.Data.(*model.Candlestick)
 		}
 	}
-	place(t, ec, "B2", 2, model.SideBuy, model.OrderTypeLimit, 150, 4)
+	place(t, ec, "B2", 2, model.SideBuy, model.OrderTypeLimit, 15000, 4)
 
 	accepted := first[0].Data.(*model.Order)
 	if accepted.FilledQuantity != 0 || accepted.Status != model.StatusPending {
@@ -59,8 +59,8 @@ func TestEveryFillUpdatesMakerAndTaker(t *testing.T) {
 	ec.Start()
 	defer ec.Stop()
 
-	place(t, ec, "S1", 1, model.SideSell, model.OrderTypeLimit, 150, 2)
-	place(t, ec, "S2", 1, model.SideSell, model.OrderTypeLimit, 151, 2)
+	place(t, ec, "S1", 1, model.SideSell, model.OrderTypeLimit, 15000, 2)
+	place(t, ec, "S2", 1, model.SideSell, model.OrderTypeLimit, 15100, 2)
 	drain(ch)
 	place(t, ec, "B1", 2, model.SideBuy, model.OrderTypeMarket, 0, 5)
 
