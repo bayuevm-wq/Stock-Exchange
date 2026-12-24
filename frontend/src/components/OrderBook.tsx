@@ -1,33 +1,35 @@
-import { useTradingStore, PriceLevel } from '../store/useTradingStore';
+import { useTradingStore } from '../store/useTradingStore';
+import type { PriceLevel } from '../store/useTradingStore';
+import { NO_DATA, money } from '../lib/format';
+
+// Jumlah kumulatif dihitung dari harga terbaik ke luar.
+function withTotals(levels: PriceLevel[]) {
+  let total = 0;
+  return levels.map(level => {
+    total += level.quantity;
+    return { ...level, total };
+  });
+}
 
 export function OrderBook() {
   const { orderBook, selectedSymbol } = useTradingStore();
 
-  // If no orderBook state exists yet, mock some values so the screen is never empty/broken
-  const bids = orderBook?.bids || generateMockLevels(selectedSymbol, 'bids');
-  const asks = orderBook?.asks || generateMockLevels(selectedSymbol, 'asks');
+  const bids = orderBook?.bids ?? [];
+  const asks = orderBook?.asks ?? [];
 
-  const bestBid = bids.length > 0 ? bids[0].price : 0.0;
-  const bestAsk = asks.length > 0 ? asks[asks.length - 1].price : 0.0;
-  const spread = bestAsk > 0 && bestBid > 0 ? bestAsk - bestBid : 0.0;
-  const spreadPct = bestAsk > 0 ? (spread / bestAsk) * 100 : 0.0;
+  // Server mengirim bid dari tertinggi dan ask dari terendah: elemen pertama
+  // keduanya adalah yang terbaik.
+  const bestBid = bids[0]?.price;
+  const bestAsk = asks[0]?.price;
+  const hasBoth = bestBid !== undefined && bestAsk !== undefined;
+  const spread = hasBoth ? bestAsk - bestBid : null;
+  const mid = hasBoth ? (bestBid + bestAsk) / 2 : null;
 
-  // Calculate cumulative totals for depth bars
-  let askTotal = 0;
-  const asksWithTotal = [...asks].reverse().map(level => {
-    askTotal += level.quantity;
-    return { ...level, total: askTotal };
-  }).reverse(); // Keep the render order: highest ask on top, lowest ask at bottom
+  const asksWithTotal = withTotals(asks.slice(0, 8));
+  const maxAskTotal = asksWithTotal.at(-1)?.total || 1;
 
-  const maxAskTotal = askTotal || 1;
-
-  let bidTotal = 0;
-  const bidsWithTotal = bids.map(level => {
-    bidTotal += level.quantity;
-    return { ...level, total: bidTotal };
-  });
-
-  const maxBidTotal = bidTotal || 1;
+  const bidsWithTotal = withTotals(bids.slice(0, 8));
+  const maxBidTotal = bidsWithTotal.at(-1)?.total || 1;
 
   const handleLevelClick = (price: number) => {
     // Dispatch a custom event to pre-fill the price in TradeForm
@@ -51,11 +53,12 @@ export function OrderBook() {
       {/* ASKS (Sellers) - Rendered top-down */}
       <div className="flex-1 overflow-hidden flex flex-col justify-end min-h-[150px] text-xs font-mono select-none">
         <div className="space-y-[1px]">
-          {asksWithTotal.slice(-8).map((ask, index) => {
+          {asksWithTotal.length === 0 && <div className="text-center text-gray-500 font-sans">{NO_DATA}</div>}
+          {[...asksWithTotal].reverse().map((ask) => {
             const widthPct = (ask.total / maxAskTotal) * 100;
             return (
               <button
-                key={`ask-${index}`}
+                key={ask.price}
                 onClick={() => handleLevelClick(ask.price)}
                 className="relative w-full grid grid-cols-3 text-right py-0.5 hover:bg-trading-border transition-colors group cursor-pointer"
               >
@@ -78,17 +81,17 @@ export function OrderBook() {
       {/* SPREAD BAR */}
       <div className="py-2.5 my-2 border-y border-trading-border flex items-center justify-between px-1 text-xs">
         <div className="flex items-baseline space-x-1.5">
-          <span className={`text-base font-bold font-mono ${spread >= 0 ? 'text-trading-green' : 'text-trading-red'}`}>
-            ${(bestBid > 0 ? (bestBid + bestAsk) / 2 : 100.0).toFixed(2)}
+          <span className="text-base font-bold font-mono text-trading-green">
+            {money(mid)}
           </span>
           <span className="text-[10px] text-gray-400">Mid Price</span>
         </div>
         <div className="text-right">
           <div className="font-mono font-semibold text-gray-300">
-            Diff: ${spread.toFixed(2)}
+            Diff: {money(spread)}
           </div>
           <div className="text-[10px] text-gray-500">
-            Spread: {spreadPct.toFixed(3)}%
+            Spread: {spread === null ? NO_DATA : `${((spread / bestAsk!) * 100).toFixed(3)}%`}
           </div>
         </div>
       </div>
@@ -96,11 +99,12 @@ export function OrderBook() {
       {/* BIDS (Buyers) - Rendered top-down */}
       <div className="flex-1 overflow-hidden flex flex-col justify-start min-h-[150px] text-xs font-mono select-none">
         <div className="space-y-[1px]">
-          {bidsWithTotal.slice(0, 8).map((bid, index) => {
+          {bidsWithTotal.length === 0 && <div className="text-center text-gray-500 font-sans">{NO_DATA}</div>}
+          {bidsWithTotal.map((bid) => {
             const widthPct = (bid.total / maxBidTotal) * 100;
             return (
               <button
-                key={`bid-${index}`}
+                key={bid.price}
                 onClick={() => handleLevelClick(bid.price)}
                 className="relative w-full grid grid-cols-3 text-right py-0.5 hover:bg-trading-border transition-colors group cursor-pointer"
               >
@@ -121,38 +125,4 @@ export function OrderBook() {
       </div>
     </div>
   );
-}
-
-// Helper: Generates realistic mock bid/ask levels based on current stock prices
-function generateMockLevels(symbol: string, side: 'bids' | 'asks'): PriceLevel[] {
-  const startPrices: Record<string, number> = {
-    AAPL: 175.0,
-    MSFT: 415.0,
-    GOOG: 170.0,
-    AMZN: 180.0,
-    TSLA: 175.0,
-  };
-
-  const basePrice = startPrices[symbol] || 100.0;
-  const levels = [];
-  const spreadStart = side === 'bids' ? -0.05 : 0.05;
-
-  for (let i = 0; i < 10; i++) {
-    const offset = spreadStart + (side === 'bids' ? -i : i) * 0.15;
-    levels.push({
-      price: basePrice + offset,
-      quantity: 50.0 + Math.random() * 450.0,
-      orders_count: 1 + Math.floor(Math.random() * 5),
-    });
-  }
-
-  // Bids are sorted descending (highest price level first)
-  // Asks are sorted ascending (lowest price level first)
-  if (side === 'bids') {
-    levels.sort((a, b) => b.price - a.price);
-  } else {
-    levels.sort((a, b) => a.price - b.price);
-  }
-
-  return levels;
 }

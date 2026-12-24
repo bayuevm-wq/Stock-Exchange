@@ -13,15 +13,16 @@ export interface OrderBook {
   timestamp: string;
 }
 
+// null berarti server belum punya datanya.
 export interface MarketTicker {
   symbol: string;
-  last_price: number;
-  price_change: number;
-  percent_change: number;
-  high: number;
-  low: number;
-  volume: number;
-  timestamp: string;
+  last_price: number | null;
+  price_change: number | null;
+  percent_change: number | null;
+  high: number | null;
+  low: number | null;
+  volume: number | null;
+  timestamp: string | null;
 }
 
 export interface Trade {
@@ -62,7 +63,6 @@ export interface Position {
 export interface User {
   id: number;
   username: string;
-  balance: number;
 }
 
 export interface LeaderboardEntry {
@@ -85,6 +85,16 @@ export interface Candlestick {
   volume: number;
 }
 
+// Data akun bernilai null sampai server mengirimkannya.
+const emptyAccount = {
+  balance: null,
+  positions: null,
+  openOrders: null,
+  orderHistory: null,
+};
+
+const emptyMarket = { orderBook: null, recentTrades: [], candles: [] };
+
 interface TradingState {
   token: string | null;
   user: User | null;
@@ -92,63 +102,67 @@ interface TradingState {
   tickers: Record<string, MarketTicker>;
   orderBook: OrderBook | null;
   recentTrades: Trade[];
-  openOrders: Order[];
-  orderHistory: Order[];
-  positions: Position[];
   candles: Candlestick[];
-  leaderboard: LeaderboardEntry[];
+  balance: number | null;
+  positions: Position[] | null;
+  openOrders: Order[] | null;
+  orderHistory: Order[] | null;
+  leaderboard: LeaderboardEntry[] | null;
   priceTicks: Record<string, 'up' | 'down' | 'flat'>;
 
   // Actions
-  setToken: (token: string | null) => void;
-  setUser: (user: User | null) => void;
+  login: (token: string, user: User) => void;
+  logout: () => void;
   setSelectedSymbol: (symbol: string) => void;
   updateTicker: (ticker: MarketTicker) => void;
-  setOrderBook: (orderBook: OrderBook | null) => void;
-  addTrade: (trade: Trade) => void;
-  setOpenOrders: (orders: Order[]) => void;
-  addOpenOrder: (order: Order) => void;
-  setOrderHistory: (history: Order[]) => void;
-  setPositions: (positions: Position[]) => void;
+  setOrderBook: (orderBook: OrderBook) => void;
+  mergeTrades: (trades: Trade[]) => void;
+  mergeCandles: (candles: Candlestick[]) => void;
   setLeaderboard: (leaderboard: LeaderboardEntry[]) => void;
-  setCandles: (candles: Candlestick[]) => void;
-  updateCandle: (candle: Candlestick) => void;
+  resetMarket: () => void;
 }
+
+// ID transaksi berbasis waktu bisa kembar, jadi pasangan ordernya ikut dipakai.
+export const tradeKey = (trade: Trade) => `${trade.id}/${trade.buyer_order_id}/${trade.seller_order_id}`;
+
+const storedUser = (): User | null => {
+  const raw = localStorage.getItem('user');
+  if (!raw) return null;
+  const { id, username } = JSON.parse(raw);
+  return { id, username };
+};
 
 export const useTradingStore = create<TradingState>((set) => ({
   token: localStorage.getItem('token'),
-  user: localStorage.getItem('user') ? JSON.parse(localStorage.getItem('user')!) : null,
+  user: storedUser(),
   selectedSymbol: 'AAPL',
   tickers: {},
-  orderBook: null,
-  recentTrades: [],
-  openOrders: [],
-  orderHistory: [],
-  positions: [],
-  candles: [],
-  leaderboard: [],
+  leaderboard: null,
   priceTicks: {},
+  ...emptyAccount,
+  ...emptyMarket,
 
-  setToken: (token) => {
-    if (token) localStorage.setItem('token', token);
-    else localStorage.removeItem('token');
-    set({ token });
+  login: (token, { id, username }) => {
+    localStorage.setItem('token', token);
+    localStorage.setItem('user', JSON.stringify({ id, username }));
+    set({ token, user: { id, username }, ...emptyAccount });
   },
 
-  setUser: (user) => {
-    if (user) localStorage.setItem('user', JSON.stringify(user));
-    else localStorage.removeItem('user');
-    set({ user });
+  logout: () => {
+    localStorage.removeItem('token');
+    localStorage.removeItem('user');
+    set({ token: null, user: null, tickers: {}, ...emptyAccount, ...emptyMarket });
   },
 
-  setSelectedSymbol: (selectedSymbol) => set({ selectedSymbol, orderBook: null, recentTrades: [], candles: [] }),
+  setSelectedSymbol: (selectedSymbol) =>
+    set((state) => (selectedSymbol === state.selectedSymbol ? {} : { selectedSymbol, ...emptyMarket })),
 
   updateTicker: (ticker) => set((state) => {
-    const prev = state.tickers[ticker.symbol];
+    const before = state.tickers[ticker.symbol]?.last_price;
     let tick: 'up' | 'down' | 'flat' = 'flat';
-    if (prev) {
-      if (ticker.last_price > prev.last_price) tick = 'up';
-      else if (ticker.last_price < prev.last_price) tick = 'down';
+    if (before != null && ticker.last_price != null) {
+      if (ticker.last_price > before) tick = 'up';
+      else if (ticker.last_price < before) tick = 'down';
     }
     return {
       tickers: { ...state.tickers, [ticker.symbol]: ticker },
@@ -158,59 +172,28 @@ export const useTradingStore = create<TradingState>((set) => ({
 
   setOrderBook: (orderBook) => set({ orderBook }),
 
-  addTrade: (trade) => set((state) => {
-    if (trade.symbol !== state.selectedSymbol) return {};
-    
-    // Check ticker updates from trade
-    const prevTicker = state.tickers[trade.symbol];
-    let newTick: 'up' | 'down' | 'flat' = 'flat';
-    let updatedTicker = prevTicker;
-    
-    if (prevTicker) {
-      if (trade.price > prevTicker.last_price) newTick = 'up';
-      else if (trade.price < prevTicker.last_price) newTick = 'down';
-      
-      updatedTicker = {
-        ...prevTicker,
-        last_price: trade.price,
-        timestamp: trade.executed_at,
-        volume: prevTicker.volume + trade.quantity
-      };
-    }
-
-    const nextTrades = [trade, ...state.recentTrades].slice(0, 100);
-    return {
-      recentTrades: nextTrades,
-      priceTicks: { ...state.priceTicks, [trade.symbol]: newTick },
-      tickers: updatedTicker ? { ...state.tickers, [trade.symbol]: updatedTicker } : state.tickers
-    };
+  // Terbaru di depan; gabungan data awal dan siaran tanpa kembar.
+  mergeTrades: (trades) => set((state) => {
+    const byKey = new Map([...state.recentTrades, ...trades].map((t) => [tradeKey(t), t]));
+    const recentTrades = [...byKey.values()]
+      .sort((a, b) => Date.parse(b.executed_at) - Date.parse(a.executed_at))
+      .slice(0, 100);
+    return { recentTrades };
   }),
 
-  setOpenOrders: (openOrders) => set({ openOrders }),
-  
-  addOpenOrder: (order) => set((state) => ({
-    openOrders: [order, ...state.openOrders]
-  })),
+  // Satu candle per menit, urut naik. Volume candle hanya bertambah, jadi yang
+  // terbesar adalah yang terbaru.
+  mergeCandles: (candles) => set((state) => {
+    const byTime = new Map(state.candles.map((c) => [c.timestamp, c]));
+    for (const candle of candles) {
+      const known = byTime.get(candle.timestamp);
+      if (!known || candle.volume >= known.volume) byTime.set(candle.timestamp, candle);
+    }
+    const merged = [...byTime.values()].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+    return { candles: merged.slice(-500) };
+  }),
 
-  setOrderHistory: (orderHistory) => set({ orderHistory }),
-  setPositions: (positions) => set({ positions }),
   setLeaderboard: (leaderboard) => set({ leaderboard }),
-  setCandles: (candles) => set({ candles }),
 
-  updateCandle: (candle) => set((state) => {
-    if (candle.symbol !== state.selectedSymbol) return {};
-    const candlesList = [...state.candles];
-    if (candlesList.length === 0) {
-      return { candles: [candle] };
-    }
-    
-    const last = candlesList[candlesList.length - 1];
-    if (last.timestamp === candle.timestamp) {
-      candlesList[candlesList.length - 1] = candle; // update current candle
-    } else {
-      candlesList.push(candle); // add new candle
-    }
-    
-    return { candles: candlesList.slice(-500) }; // cap at 500
-  })
+  resetMarket: () => set({ tickers: {}, priceTicks: {}, ...emptyMarket }),
 }));

@@ -22,6 +22,10 @@ type OrderBook struct {
 	ordersMap map[string]*list.Element // maps OrderID to list element
 	bidsMap   map[float64]*Limit       // fast lookup for price level to Limit
 	asksMap   map[float64]*Limit       // fast lookup for price level to Limit
+
+	// OnFill dipanggil di goroutine pemilik order book, tepat setelah satu
+	// transaksi mengubah maker dan taker. Penerima harus menyalin datanya.
+	OnFill func(trade *model.Trade, maker, taker *model.Order)
 }
 
 func NewOrderBook(symbol string) *OrderBook {
@@ -132,9 +136,14 @@ func (ob *OrderBook) matchBuyOrder(order *model.Order) []*model.Trade {
 
 			if order.FilledQuantity >= order.Quantity {
 				order.Status = model.StatusFilled
-				break
 			} else {
 				order.Status = model.StatusPartiallyFilled
+			}
+			if ob.OnFill != nil {
+				ob.OnFill(trade, matchedOrder, order)
+			}
+			if order.Status == model.StatusFilled {
+				break
 			}
 
 			elem = next
@@ -219,9 +228,14 @@ func (ob *OrderBook) matchSellOrder(order *model.Order) []*model.Trade {
 
 			if order.FilledQuantity >= order.Quantity {
 				order.Status = model.StatusFilled
-				break
 			} else {
 				order.Status = model.StatusPartiallyFilled
+			}
+			if ob.OnFill != nil {
+				ob.OnFill(trade, matchedOrder, order)
+			}
+			if order.Status == model.StatusFilled {
+				break
 			}
 
 			elem = next
@@ -318,6 +332,15 @@ func (ob *OrderBook) ModifyOrder(orderID string, newPrice, newQuantity float64) 
 
 	// Insert the new order
 	return ob.AddOrder(newOrder)
+}
+
+// OrdersByUser menghitung order yang menunggu di book per pengguna.
+func (ob *OrderBook) OrdersByUser() map[int64]int {
+	counts := make(map[int64]int)
+	for _, elem := range ob.ordersMap {
+		counts[elem.Value.(*model.Order).UserID]++
+	}
+	return counts
 }
 
 // GetSnapshot returns the L2 order book snapshot up to the specified depth.

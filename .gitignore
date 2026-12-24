@@ -16,6 +16,11 @@ local.properties
 node_modules/
 dist/
 
+# Playwright
+frontend/e2e/.bin/
+test-results/
+playwright-report/
+
 # Android
 android/.gradle/
 android/**/build/

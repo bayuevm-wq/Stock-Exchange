@@ -163,8 +163,8 @@ Keputusan yang berlaku untuk semua tahap:
 1. Terapkan penguncian di `internal/risk`.
 2. Cek kepemilikan di dalam engine untuk batal dan ubah, termasuk untuk order STOP. Untuk ubah order: validasi dulu, sesuaikan kuncian, baru ganti ordernya.
 3. ID order dan transaksi memakai `crypto/rand.Text()`, bukan nomor urut atau waktu.
-4. Hapus cabang `default` di `main.go` yang membuang event untuk pencatatan saldo.
-5. Event membawa salinan data. `GetPortfolio` dan `GetLeaderboard` tidak boleh menulis ke posisi saat hanya memegang read lock.
+4. Sudah selesai di tahap 2: antrean event ke handler API di `main.go` tidak lagi membuang event.
+5. Sudah selesai di tahap 2: event membawa salinan data, dan `GetPortfolio` serta `GetLeaderboard` tidak menulis saat memegang read lock. Pertahankan.
 6. Kunci JWT dari `JWT_SECRET`, minimal 32 karakter. Server menolak menyala tanpa itu. Kunci lama sudah publik dan tidak boleh dipakai lagi.
 7. Hapus akun `admin/admin123`. Akun admin hanya dibuat bila `ADMIN_PASSWORD` diisi.
 8. Tambah `.env.example` tanpa nilai rahasia.
@@ -174,6 +174,7 @@ Keputusan yang berlaku untuk semua tahap:
 12. Hash bcrypt dihitung sebelum mengambil lock. Sekarang setiap pendaftaran menahan pemrosesan event.
 13. Buat respons error dengan encoder JSON, bukan `fmt.Sprintf`.
 14. Buang catatan rate limiter untuk IP yang sudah lama diam.
+15. Pesan `market.trades` dan `GET /api/market/trades` tidak boleh membocorkan ID pengguna dan ID order. Sekarang keduanya mengirim `buyer_id`, `seller_id`, `buyer_order_id`, dan `seller_order_id` ke siapa saja.
 
 **Tes wajib**
 
@@ -207,6 +208,8 @@ Keputusan yang berlaku untuk semua tahap:
 - Bot punya baris di tabel `users` dengan tanda `is_bot`, supaya transaksi dengan pengguna bisa disimpan. Order bot, saldo bot, dan transaksi antar-bot tidak disimpan.
 - Karena order bot tidak disimpan, hapus foreign key `trades.buyer_order_id` dan `trades.seller_order_id`.
 - Dana terkunci dihitung ulang dari order aktif saat menyala, tidak disimpan terpisah.
+- ID pengguna tidak pernah dipakai ulang, juga setelah server menyala ulang atau akun dihapus. Pakai identity atau sequence dari database.
+- Hapus klaim `boot_id` di token (ditambahkan di tahap 2). Akun sudah tersimpan, jadi token tetap berlaku setelah restart. Pemeriksaan bahwa ID dan username cocok dengan akun yang ada tetap dipertahankan.
 
 **Pekerjaan**
 

@@ -1,82 +1,64 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
+import type { FormEvent } from 'react';
+import { UNREACHABLE, request } from '../lib/api';
+import { refreshAccount } from '../lib/data';
+import { NO_DATA, money } from '../lib/format';
 import { useTradingStore } from '../store/useTradingStore';
 import { ArrowRightLeft, ShieldAlert, CheckCircle } from 'lucide-react';
 
 export function TradeForm() {
-  const { selectedSymbol, user, positions, token, setUser, addOpenOrder } = useTradingStore();
+  const { selectedSymbol, balance, positions, orderBook } = useTradingStore();
 
   const [side, setSide] = useState<'BUY' | 'SELL'>('BUY');
   const [type, setType] = useState<'LIMIT' | 'MARKET' | 'STOP'>('LIMIT');
-  const [price, setPrice] = useState('175.00');
+  // Harga yang diisi milik satu saham; pindah saham mengosongkannya.
+  const [prices, setPrices] = useState({ symbol: selectedSymbol, price: '', stop: '' });
   const [quantity, setQuantity] = useState('10');
-  const [stopPrice, setStopPrice] = useState('174.00');
+  const { price, stop: stopPrice } = prices.symbol === selectedSymbol ? prices : { price: '', stop: '' };
+  const setPrice = (value: string) => setPrices({ symbol: selectedSymbol, price: value, stop: stopPrice });
+  const setStopPrice = (value: string) => setPrices({ symbol: selectedSymbol, price, stop: value });
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const host = window.location.hostname === 'localhost' ? 'localhost:8080' : window.location.host;
-  const apiBase = `http://${host}/api`;
-
-  // Get current user cash balance
-  const cashBalance = user?.balance || 0.0;
-
-  // Get current stock position
-  const activePosition = positions.find(p => p.symbol === selectedSymbol);
-  const positionQty = activePosition?.quantity || 0.0;
+  // Data yang belum ada bernilai null, bukan nol.
+  const positionQty = positions && (positions.find(p => p.symbol === selectedSymbol)?.quantity ?? 0);
+  const bestOpposite = (side === 'BUY' ? orderBook?.asks : orderBook?.bids)?.[0]?.price;
+  // Harga untuk memperkirakan biaya: isian pengguna, atau harga terbaik untuk MARKET.
+  const referencePrice = type === 'MARKET' ? bestOpposite ?? null : parseFloat(price) || null;
 
   // Event listener to prefill trade price from OrderBook click
   useEffect(() => {
     const handlePrefill = (e: Event) => {
       const customEvent = e as CustomEvent;
       if (customEvent.detail && typeof customEvent.detail.price === 'number') {
-        setPrice(customEvent.detail.price.toFixed(2));
+        const value = customEvent.detail.price.toFixed(2);
+        const symbol = useTradingStore.getState().selectedSymbol;
+        setPrices(p => ({ symbol, price: value, stop: p.symbol === symbol ? p.stop : '' }));
       }
     };
     window.addEventListener('prefill-trade-price', handlePrefill);
     return () => window.removeEventListener('prefill-trade-price', handlePrefill);
   }, []);
 
-  // Recalculate default price when symbol changes
-  useEffect(() => {
-    const defaultPrices: Record<string, string> = {
-      AAPL: '175.00',
-      MSFT: '415.00',
-      GOOG: '170.00',
-      AMZN: '180.00',
-      TSLA: '175.00'
-    };
-    setPrice(defaultPrices[selectedSymbol] || '100.00');
-  }, [selectedSymbol]);
-
   // Handle Percentage Sliders click
   const handlePercentClick = (percent: number) => {
-    const numericPrice = parseFloat(price) || 100.0;
     if (side === 'BUY') {
       // Size = (Balance * %) / Price
-      if (cashBalance > 0) {
-        const targetQty = (cashBalance * (percent / 100)) / numericPrice;
-        setQuantity(targetQty.toFixed(1));
+      if (balance && referencePrice) {
+        setQuantity(((balance * (percent / 100)) / referencePrice).toFixed(1));
       }
-    } else {
+    } else if (positionQty) {
       // Size = Position * %
-      if (positionQty > 0) {
-        const targetQty = positionQty * (percent / 100);
-        setQuantity(targetQty.toFixed(1));
-      }
+      setQuantity((positionQty * (percent / 100)).toFixed(1));
     }
   };
 
-  const handleOrderSubmit = async (e: React.FormEvent) => {
+  const handleOrderSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError('');
     setSuccess('');
     setLoading(true);
-
-    if (!token) {
-      setError('Please log in to trade.');
-      setLoading(false);
-      return;
-    }
 
     const orderPrice = type === 'MARKET' ? 0 : parseFloat(price);
     const orderQty = parseFloat(quantity);
@@ -98,65 +80,47 @@ export function TradeForm() {
       return;
     }
 
-    // Client-side risk checks
+    // Client-side risk checks, hanya bila datanya sudah ada; server tetap memeriksa.
     if (side === 'BUY') {
-      const estimatedCost = (type === 'MARKET' ? orderPrice || 175.0 : orderPrice) * orderQty;
-      if (cashBalance < estimatedCost) {
-        setError(`Insufficient cash balance ($${cashBalance.toFixed(2)}). Estimated cost: $${estimatedCost.toFixed(2)}`);
+      const estimate = referencePrice === null ? null : referencePrice * orderQty;
+      if (estimate !== null && balance !== null && balance < estimate) {
+        setError(`Insufficient cash balance (${money(balance)}). Estimated cost: ${money(estimate)}`);
         setLoading(false);
         return;
       }
-    } else {
-      if (positionQty < orderQty) {
-        setError(`Insufficient position quantity. You own ${positionQty.toFixed(1)} shares, but want to sell ${orderQty.toFixed(1)}.`);
-        setLoading(false);
-        return;
-      }
-    }
-
-    try {
-      const response = await fetch(`${apiBase}/orders`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          symbol: selectedSymbol,
-          side: side,
-          type: type,
-          price: orderPrice,
-          quantity: orderQty,
-          stop_price: orderStop
-        })
-      });
-
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || 'Failed to place order');
-      }
-
-      // Add to store (optimistic update or direct push)
-      addOpenOrder(data);
-
-      setSuccess(`Order submitted: ${side} ${quantity} ${selectedSymbol} @ ${type === 'MARKET' ? 'MARKET' : '$' + price}`);
-      
-      // Update local cash balance since order cash might be locked (simulated)
-      if (side === 'BUY' && user) {
-        const cost = (type === 'MARKET' ? parseFloat(price) : orderPrice) * orderQty;
-        setUser({ ...user, balance: Math.max(0, user.balance - cost) });
-      }
-
-      // Reset qty
-      setQuantity('10');
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
+    } else if (positionQty !== null && positionQty < orderQty) {
+      setError(`Insufficient position quantity. You own ${positionQty.toFixed(1)} shares, but want to sell ${orderQty.toFixed(1)}.`);
       setLoading(false);
+      return;
     }
+
+    const response = await request('/orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        symbol: selectedSymbol,
+        side: side,
+        type: type,
+        price: orderPrice,
+        quantity: orderQty,
+        stop_price: orderStop
+      })
+    });
+    const data = await response?.json().catch(() => null);
+    setLoading(false);
+
+    if (!response?.ok) {
+      setError(data?.error ?? UNREACHABLE);
+      return;
+    }
+    setSuccess(`Order submitted: ${side} ${quantity} ${selectedSymbol} @ ${type === 'MARKET' ? 'MARKET' : '$' + price}`);
+    // Saldo dan daftar order diambil dari server, tidak dihitung sendiri.
+    refreshAccount();
+    // Reset qty
+    setQuantity('10');
   };
 
-  const estimatedTotal = (parseFloat(price) || 0) * (parseFloat(quantity) || 0);
+  const estimatedTotal = referencePrice === null || !parseFloat(quantity) ? null : referencePrice * parseFloat(quantity);
 
   return (
     <div className="flex flex-col bg-trading-panelBg border border-trading-border rounded-xl p-4 text-white">
@@ -186,10 +150,10 @@ export function TradeForm() {
 
       {/* Order Type Tabs */}
       <div className="flex justify-between border-b border-trading-border pb-3 mb-4 text-xs font-semibold">
-        {['LIMIT', 'MARKET', 'STOP'].map(t => (
+        {(['LIMIT', 'MARKET', 'STOP'] as const).map(t => (
           <button
             key={t}
-            onClick={() => setType(t as any)}
+            onClick={() => setType(t)}
             className={`px-3 py-1.5 rounded-lg transition-colors ${
               type === t ? 'bg-trading-darkBg text-white' : 'text-gray-500 hover:text-gray-300'
             }`}
@@ -297,20 +261,20 @@ export function TradeForm() {
           <div className="flex justify-between text-gray-500">
             <span>Available Balance:</span>
             <span className="font-semibold text-white font-mono">
-              ${cashBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              {money(balance)}
             </span>
           </div>
           <div className="flex justify-between text-gray-500">
             <span>Owned {selectedSymbol}:</span>
             <span className="font-semibold text-white font-mono">
-              {positionQty.toFixed(1)} Shares
+              {positionQty === null ? NO_DATA : `${positionQty.toFixed(1)} Shares`}
             </span>
           </div>
           {type !== 'MARKET' && (
             <div className="flex justify-between text-gray-500 font-medium">
               <span>Estimated Cost:</span>
               <span className="font-semibold text-trading-green font-mono">
-                ${estimatedTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                {money(estimatedTotal)}
               </span>
             </div>
           )}

@@ -34,10 +34,19 @@ func main() {
 
 	// WebSocket Hub
 	hub := websocket.NewHub()
-	go hub.Run()
 
 	// API Gateway handler
 	apiHandler := api.NewAPIHandler(coordinator, portfolioManager)
+
+	// Siaran WebSocket boleh dibuang kalau antrean hub penuh.
+	apiHandler.Publish = func(event *matching.EngineEvent) {
+		select {
+		case hub.Broadcast <- event:
+		default:
+		}
+	}
+	hub.Tickers = apiHandler.Tickers
+	go hub.Run()
 
 	// Separate channel for API handler to process events asynchronously
 	apiEventChan := make(chan *matching.EngineEvent, 100000)
@@ -58,19 +67,9 @@ func main() {
 				metrics.ReportOrderPlaced(event.Symbol, string(o.Side), string(o.Type))
 			}
 
-			// Forward to WS Hub Broadcast
-			select {
-			case hub.Broadcast <- event:
-			default:
-				// Avoid blocking if WS hub queue fills up
-			}
-
-			// Forward to API Handler
-			select {
-			case apiEventChan <- event:
-			default:
-				// Avoid blocking
-			}
+			// Forward to API Handler, which then forwards to the WS hub. Event ini memengaruhi saldo dan status
+			// order, jadi tidak boleh dibuang: tunggu kalau antreannya penuh.
+			apiEventChan <- event
 		}
 		close(apiEventChan)
 	}()
@@ -110,23 +109,22 @@ func main() {
 	tradingMux.HandleFunc("GET /api/orders/history", apiHandler.HandleGetOrderHistory)
 	tradingMux.HandleFunc("GET /api/portfolio", apiHandler.HandleGetPortfolio)
 
-	// Admin and Leaderboard
+	// Leaderboard
 	mux.HandleFunc("GET /api/leaderboard", apiHandler.HandleGetLeaderboard)
-	mux.HandleFunc("POST /api/admin/control", apiHandler.HandleAdminControl)
 
 	// Mount authenticated routes under JWTMiddleware
-	mux.Handle("/api/orders", api.JWTMiddleware(tradingMux))
-	mux.Handle("/api/orders/", api.JWTMiddleware(tradingMux))
-	mux.Handle("/api/portfolio", api.JWTMiddleware(tradingMux))
+	mux.Handle("/api/orders", apiHandler.AuthMiddleware(tradingMux))
+	mux.Handle("/api/orders/", apiHandler.AuthMiddleware(tradingMux))
+	mux.Handle("/api/portfolio", apiHandler.AuthMiddleware(tradingMux))
 
 	// WebSocket handler (Auth via token query parameter)
 	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
 		token := r.URL.Query().Get("token")
 		var userID int64 = 0
 		if token != "" {
-			claims, err := api.VerifyToken(token)
+			user, err := apiHandler.Authenticate(token)
 			if err == nil {
-				userID = claims.UserID
+				userID = user.UserID
 			}
 		}
 		// Track connections metric

@@ -96,12 +96,13 @@ type OrderBookSnapshot struct {
 }
 
 type MarketTicker struct {
-	Symbol        string    `json:"symbol"`
-	LastPrice     float64   `json:"last_price"`
-	PriceChange   float64   `json:"price_change"`
-	PercentChange float64   `json:"percent_change"`
-	High          float64   `json:"high"`
-	Low           float64   `json:"low"`
-	Volume        float64   `json:"volume"`
-	Timestamp     time.Time `json:"timestamp"`
+	// Kolom bernilai null berarti datanya belum ada, bukan nol.
+	Symbol        string     `json:"symbol"`
+	LastPrice     *float64   `json:"last_price"`
+	PriceChange   *float64   `json:"price_change"`
+	PercentChange *float64   `json:"percent_change"`
+	High          *float64   `json:"high"`
+	Low           *float64   `json:"low"`
+	Volume        *float64   `json:"volume"`
+	Timestamp     *time.Time `json:"timestamp"`
 }

@@ -17,6 +17,9 @@ var JwtKey = []byte("exchange_super_secret_key_12345")
 type Claims struct {
 	UserID   int64  `json:"user_id"`
 	Username string `json:"username"`
+	// BootID acak per proses server. Akun hanya ada di memori, jadi token dari
+	// proses sebelumnya tidak boleh berlaku.
+	BootID string `json:"boot_id"`
 	jwt.RegisteredClaims
 }
 
@@ -30,11 +33,12 @@ type UserInfo struct {
 }
 
 // GenerateToken creates a JWT token for a user
-func GenerateToken(userID int64, username string) (string, error) {
+func GenerateToken(userID int64, username, bootID string) (string, error) {
 	expirationTime := time.Now().Add(24 * time.Hour)
 	claims := &Claims{
 		UserID:   userID,
 		Username: username,
+		BootID:   bootID,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(expirationTime),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
@@ -65,8 +69,27 @@ func VerifyToken(tokenStr string) (*Claims, error) {
 	return claims, nil
 }
 
-// JWTMiddleware validates the bearer token and injects UserInfo into request context
-func JWTMiddleware(next http.Handler) http.Handler {
+// Authenticate memeriksa token dan memastikan akunnya memang ada: ID dan
+// username harus cocok, dan token harus dibuat oleh proses server ini.
+func (h *APIHandler) Authenticate(tokenStr string) (UserInfo, error) {
+	claims, err := VerifyToken(tokenStr)
+	if err != nil {
+		return UserInfo{}, err
+	}
+
+	h.mu.RLock()
+	user, exists := h.dbUsersByID[claims.UserID]
+	h.mu.RUnlock()
+
+	// ID dan Username tidak pernah diubah setelah akun dibuat.
+	if claims.BootID != h.bootID || !exists || user.Username != claims.Username {
+		return UserInfo{}, errors.New("account no longer exists")
+	}
+	return UserInfo{UserID: claims.UserID, Username: claims.Username}, nil
+}
+
+// AuthMiddleware validates the bearer token and injects UserInfo into request context
+func (h *APIHandler) AuthMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		authHeader := r.Header.Get("Authorization")
 		if authHeader == "" {
@@ -80,16 +103,10 @@ func JWTMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		tokenStr := parts[1]
-		claims, err := VerifyToken(tokenStr)
+		userInfo, err := h.Authenticate(parts[1])
 		if err != nil {
 			http.Error(w, fmt.Sprintf(`{"error":"unauthorized: %v"}`, err), http.StatusUnauthorized)
 			return
-		}
-
-		userInfo := UserInfo{
-			UserID:   claims.UserID,
-			Username: claims.Username,
 		}
 
 		ctx := context.WithValue(r.Context(), UserContextKey, userInfo)

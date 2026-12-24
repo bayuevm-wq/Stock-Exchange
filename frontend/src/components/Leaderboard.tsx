@@ -1,34 +1,29 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { getJSON } from '../lib/api';
+import type { LeaderboardEntry } from '../store/useTradingStore';
+import { NO_DATA } from '../lib/format';
 import { useTradingStore } from '../store/useTradingStore';
-import { Trophy, RefreshCw, Star, ShieldAlert } from 'lucide-react';
+import { Trophy, RefreshCw, Star } from 'lucide-react';
 
 export function Leaderboard() {
   const { leaderboard, setLeaderboard } = useTradingStore();
   const [loading, setLoading] = useState(false);
 
-  const host = window.location.hostname === 'localhost' ? 'localhost:8080' : window.location.host;
-  const apiBase = `http://${host}/api`;
+  const load = useCallback(async () => {
+    const data = await getJSON<LeaderboardEntry[]>('/leaderboard');
+    if (data) setLeaderboard(data);
+  }, [setLeaderboard]);
 
-  const fetchLeaderboard = async () => {
+  const refresh = () => {
     setLoading(true);
-    try {
-      const response = await fetch(`${apiBase}/leaderboard`);
-      const data = await response.json();
-      if (response.ok && Array.isArray(data)) {
-        setLeaderboard(data);
-      }
-    } catch (err) {
-      console.error('Failed to fetch leaderboard:', err);
-    } finally {
-      setLoading(false);
-    }
+    void load().finally(() => setLoading(false));
   };
 
   useEffect(() => {
-    fetchLeaderboard();
-    const interval = setInterval(fetchLeaderboard, 10000); // refresh every 10s
+    void load();
+    const interval = setInterval(load, 10000); // refresh every 10s
     return () => clearInterval(interval);
-  }, []);
+  }, [load]);
 
   return (
     <div className="flex flex-col bg-trading-panelBg border border-trading-border rounded-xl p-6 text-white space-y-4">
@@ -38,7 +33,7 @@ export function Leaderboard() {
           <h2 className="text-xl font-bold tracking-wide">Global Trader Leaderboard</h2>
         </div>
         <button
-          onClick={fetchLeaderboard}
+          onClick={refresh}
           disabled={loading}
           className="p-2 bg-trading-darkBg hover:bg-trading-border rounded-lg text-gray-400 hover:text-white transition-colors"
         >
@@ -63,10 +58,10 @@ export function Leaderboard() {
             </tr>
           </thead>
           <tbody className="divide-y divide-trading-border font-mono">
-            {leaderboard.length === 0 ? (
+            {!leaderboard?.length ? (
               <tr>
                 <td colSpan={6} className="text-center py-12 text-gray-500 font-sans">
-                  No active rankings. Connect users and place trades to qualify!
+                  {leaderboard ? 'No active rankings. Connect users and place trades to qualify!' : NO_DATA}
                 </td>
               </tr>
             ) : (

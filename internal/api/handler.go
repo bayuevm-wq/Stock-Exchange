@@ -1,14 +1,15 @@
 package api
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
 	"sync"
 	"sync/atomic"
-	"time"
 
+	"github.com/antigravity/exchange/internal/market"
 	"github.com/antigravity/exchange/internal/matching"
 	"github.com/antigravity/exchange/internal/model"
 	"github.com/antigravity/exchange/internal/risk"
@@ -30,7 +31,21 @@ type APIHandler struct {
 	tradesHistory map[string][]*model.Trade         // Symbol -> Trades list
 	candlesMap    map[string][]*model.Candlestick   // Symbol -> Candles list
 
+	tickers *market.Tracker
+
+	// Publish meneruskan event ke siaran WebSocket sesudah cache di atas
+	// diperbarui, supaya klien yang memuat ulang mendapat data terbaru.
+	// Diisi sebelum StartEventConsumer.
+	Publish func(*matching.EngineEvent)
+
+	bootID string
+
 	mu sync.RWMutex
+}
+
+// Tickers mengembalikan ticker semua saham yang sudah bertransaksi.
+func (h *APIHandler) Tickers() []model.MarketTicker {
+	return h.tickers.All()
 }
 
 func NewAPIHandler(coord *matching.EngineCoordinator, pm *risk.PortfolioManager) *APIHandler {
@@ -45,6 +60,8 @@ func NewAPIHandler(coord *matching.EngineCoordinator, pm *risk.PortfolioManager)
 		orderHistory:     make(map[int64][]*model.Order),
 		tradesHistory:    make(map[string][]*model.Trade),
 		candlesMap:       make(map[string][]*model.Candlestick),
+		tickers:          market.NewTracker(),
+		bootID:           rand.Text(),
 	}
 
 	// Create a default system admin/sim bot user
@@ -62,36 +79,28 @@ func NewAPIHandler(coord *matching.EngineCoordinator, pm *risk.PortfolioManager)
 func (h *APIHandler) StartEventConsumer(eventChan <-chan *matching.EngineEvent) {
 	go func() {
 		for event := range eventChan {
+			var ticker *matching.EngineEvent
 			h.mu.Lock()
 
 			switch event.Type {
+			// Order di event adalah salinan: simpan penggantinya, jangan diubah.
 			case matching.EventOrderAccepted:
 				order := event.Data.(*model.Order)
 				h.portfolioManager.UpdateLastPrice(order.Symbol, order.Price)
+				h.storeOrder(order)
 
-				// Initialize maps if missing
-				if _, exists := h.openOrders[order.UserID]; !exists {
-					h.openOrders[order.UserID] = make(map[string]*model.Order)
-				}
-
-				// If fully filled or cancelled, it shouldn't sit in open orders,
-				// but since this event marks acceptance, we add it if pending or partially filled.
-				if order.Status == model.StatusPending || order.Status == model.StatusPartiallyFilled {
-					h.openOrders[order.UserID][order.ID] = order
-				} else {
-					h.orderHistory[order.UserID] = append(h.orderHistory[order.UserID], order)
-				}
-
-			case matching.EventOrderCancelled, matching.EventOrderRejected:
-				order := event.Data.(*model.Order)
-				if userOpen, exists := h.openOrders[order.UserID]; exists {
-					delete(userOpen, order.ID)
-				}
-				h.orderHistory[order.UserID] = append(h.orderHistory[order.UserID], order)
+			case matching.EventOrderUpdated, matching.EventOrderCancelled, matching.EventOrderRejected:
+				h.storeOrder(event.Data.(*model.Order))
 
 			case matching.EventTrade:
 				trade := event.Data.(*model.Trade)
 				h.portfolioManager.ProcessTradeUpdates(trade)
+				ticker = &matching.EngineEvent{
+					Type:      matching.EventTicker,
+					Symbol:    trade.Symbol,
+					Timestamp: event.Timestamp,
+					Data:      h.tickers.Add(*trade),
+				}
 				h.tradesHistory[trade.Symbol] = append(h.tradesHistory[trade.Symbol], trade)
 				// Limit trades history to last 100
 				if len(h.tradesHistory[trade.Symbol]) > 100 {
@@ -115,23 +124,31 @@ func (h *APIHandler) StartEventConsumer(eventChan <-chan *matching.EngineEvent) 
 				// Handled downstream via websockets or active engine coordinator snapshot query.
 			}
 
-			// Also update open orders if orders got filled due to trades.
-			// (Note: the engine emits ORDER_ACCEPTED then TRADE. The trade carries who bought/sold.
-			// We check the order statuses in the orderbook to clean up. But to keep it highly decoupled,
-			// the engine could also emit filled statuses. In our engine, we update order.Status in-place.
-			// Let's sweep the user's open orders and move any FILLED orders to history.)
-			for uID, userOpen := range h.openOrders {
-				for oID, o := range userOpen {
-					if o.Status == model.StatusFilled || o.Status == model.StatusCancelled || o.Status == model.StatusRejected {
-						delete(userOpen, oID)
-						h.orderHistory[uID] = append(h.orderHistory[uID], o)
-					}
+			h.mu.Unlock()
+
+			if h.Publish != nil {
+				h.Publish(event)
+				if ticker != nil {
+					h.Publish(ticker)
 				}
 			}
-
-			h.mu.Unlock()
 		}
 	}()
+}
+
+// storeOrder menaruh order di daftar terbuka, atau memindahkannya ke riwayat
+// bila statusnya sudah final. Pemanggil memegang h.mu.
+func (h *APIHandler) storeOrder(order *model.Order) {
+	switch order.Status {
+	case model.StatusPending, model.StatusPartiallyFilled:
+		if h.openOrders[order.UserID] == nil {
+			h.openOrders[order.UserID] = make(map[string]*model.Order)
+		}
+		h.openOrders[order.UserID][order.ID] = order
+	default:
+		delete(h.openOrders[order.UserID], order.ID)
+		h.orderHistory[order.UserID] = append(h.orderHistory[order.UserID], order)
+	}
 }
 
 // ----------------------------------------------------------------------------
@@ -184,7 +201,9 @@ func (h *APIHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 	h.dbUsersByID[id] = user
 	h.userPasswords[req.Username] = string(hash)
 
-	// Add to portfolio manager
+	balance := user.Balance
+
+	// Add to portfolio manager. Sesudah ini saldo hanya boleh dibaca lewat manager.
 	h.portfolioManager.AddUser(user)
 
 	w.Header().Set("Content-Type", "application/json")
@@ -192,7 +211,7 @@ func (h *APIHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"status":  "success",
 		"user_id": id,
-		"balance": user.Balance,
+		"balance": balance,
 	})
 }
 
@@ -227,9 +246,15 @@ func (h *APIHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, err := GenerateToken(user.ID, user.Username)
+	token, err := GenerateToken(user.ID, user.Username, h.bootID)
 	if err != nil {
 		http.Error(w, `{"error":"failed to generate token"}`, http.StatusInternalServerError)
+		return
+	}
+
+	current, ok := h.portfolioManager.GetUser(user.ID)
+	if !ok {
+		http.Error(w, `{"error":"user not found"}`, http.StatusInternalServerError)
 		return
 	}
 
@@ -237,7 +262,7 @@ func (h *APIHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"status": "success",
 		"token":  token,
-		"user":   user,
+		"user":   current,
 	})
 }
 
@@ -292,14 +317,15 @@ func (h *APIHandler) HandlePlaceOrder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 3. Dispatch to matching engine coordinator
-	if err := h.coordinator.PlaceOrder(order); err != nil {
+	placed, err := h.coordinator.PlaceOrder(order)
+	if err != nil {
 		http.Error(w, fmt.Sprintf(`{"error":"matching engine error: %v"}`, err), http.StatusInternalServerError)
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
-	json.NewEncoder(w).Encode(order)
+	json.NewEncoder(w).Encode(placed)
 }
 
 func (h *APIHandler) HandleCancelOrder(w http.ResponseWriter, r *http.Request) {
@@ -381,11 +407,7 @@ func (h *APIHandler) HandleGetOrderHistory(w http.ResponseWriter, r *http.Reques
 	userInfo := r.Context().Value(UserContextKey).(UserInfo)
 
 	h.mu.RLock()
-	history, exists := h.orderHistory[userInfo.UserID]
-	orders := make([]*model.Order, 0)
-	if exists {
-		orders = history
-	}
+	orders := append([]*model.Order{}, h.orderHistory[userInfo.UserID]...)
 	h.mu.RUnlock()
 
 	w.Header().Set("Content-Type", "application/json")
@@ -403,7 +425,7 @@ func (h *APIHandler) HandleGetOrderBook(w http.ResponseWriter, r *http.Request) 
 
 	if depthStr != "" {
 		if d, err := strconv.Atoi(depthStr); err == nil {
-			depth = d
+			depth = min(max(d, 1), 20)
 		}
 	}
 
@@ -413,57 +435,32 @@ func (h *APIHandler) HandleGetOrderBook(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// Snapshot dipakai bersama: potong salinannya, bukan aslinya.
+	view := *snap
+	view.Bids = view.Bids[:min(depth, len(view.Bids))]
+	view.Asks = view.Asks[:min(depth, len(view.Asks))]
+
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(snap)
+	json.NewEncoder(w).Encode(view)
 }
 
 func (h *APIHandler) HandleGetTicker(w http.ResponseWriter, r *http.Request) {
 	symbol := r.PathValue("symbol")
 
-	snap, err := h.coordinator.GetSnapshot(symbol, 1)
-	if err != nil {
+	if _, err := h.coordinator.GetSnapshot(symbol, 1); err != nil {
 		http.Error(w, fmt.Sprintf(`{"error":"%v"}`, err), http.StatusNotFound)
 		return
 	}
 
-	h.mu.RLock()
-	trades := h.tradesHistory[symbol]
-	lastPrice := 0.0
-	if len(trades) > 0 {
-		lastPrice = trades[len(trades)-1].Price
-	}
-	h.mu.RUnlock()
-
-	bestBid := 0.0
-	bestAsk := 0.0
-	if len(snap.Bids) > 0 {
-		bestBid = snap.Bids[0].Price
-	}
-	if len(snap.Asks) > 0 {
-		bestAsk = snap.Asks[0].Price
-	}
-
-	ticker := model.MarketTicker{
-		Symbol:    symbol,
-		LastPrice: lastPrice,
-		High:      bestAsk, // placeholder
-		Low:       bestBid, // placeholder
-		Timestamp: time.Now(),
-	}
-
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(ticker)
+	json.NewEncoder(w).Encode(h.tickers.Ticker(symbol))
 }
 
 func (h *APIHandler) HandleGetCandles(w http.ResponseWriter, r *http.Request) {
 	symbol := r.PathValue("symbol")
 
 	h.mu.RLock()
-	candles, exists := h.candlesMap[symbol]
-	list := make([]*model.Candlestick, 0)
-	if exists {
-		list = candles
-	}
+	list := append([]*model.Candlestick{}, h.candlesMap[symbol]...)
 	h.mu.RUnlock()
 
 	w.Header().Set("Content-Type", "application/json")
@@ -474,11 +471,7 @@ func (h *APIHandler) HandleGetTrades(w http.ResponseWriter, r *http.Request) {
 	symbol := r.PathValue("symbol")
 
 	h.mu.RLock()
-	trades, exists := h.tradesHistory[symbol]
-	list := make([]*model.Trade, 0)
-	if exists {
-		list = trades
-	}
+	list := append([]*model.Trade{}, h.tradesHistory[symbol]...)
 	h.mu.RUnlock()
 
 	w.Header().Set("Content-Type", "application/json")
@@ -522,14 +515,4 @@ func (h *APIHandler) HandleGetLeaderboard(w http.ResponseWriter, r *http.Request
 	leaderboard := h.portfolioManager.GetLeaderboard()
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(leaderboard)
-}
-
-// ----------------------------------------------------------------------------
-// ADMIN & SIMULATION CONTROLS
-// ----------------------------------------------------------------------------
-
-func (h *APIHandler) HandleAdminControl(w http.ResponseWriter, r *http.Request) {
-	// Simple control endpoint
-	w.Header().Set("Content-Type", "application/json")
-	w.Write([]byte(`{"status":"success","message":"exchange online"}`))
 }
