@@ -1,4 +1,4 @@
-import { bookPrices, expect, registerAndLogin, test } from './fixtures';
+import { bookPanel, bookPrices, expect, registerAndLogin, test } from './fixtures';
 
 test('daftar, login, terminal tampil tanpa error konsol', async ({ page, backend, consoleErrors }) => {
   void backend;
@@ -47,4 +47,14 @@ test('server menyala ulang: token lama keluar ke halaman login', async ({ page, 
   await backend.stop();
   await backend.start();
   await expect(page.getByRole('button', { name: 'Connect Account' })).toBeVisible({ timeout: 15_000 });
+});
+
+test('order book terlihat di layar tanpa menggulir', async ({ page, backend }) => {
+  void backend;
+  await registerAndLogin(page);
+  const levels = bookPanel(page, 'AAPL').locator('button');
+  await expect.poll(() => levels.count()).toBeGreaterThan(5);
+  for (const level of await levels.all()) {
+    await expect(level).toBeInViewport({ timeout: 1000 });
+  }
 });

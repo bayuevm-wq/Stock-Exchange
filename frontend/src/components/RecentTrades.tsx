@@ -18,7 +18,7 @@ export function RecentTrades() {
       </div>
 
       {/* Trade Feed */}
-      <div className="flex-1 overflow-y-auto mt-2 h-[340px] select-none font-mono text-xs scrollbar-thin">
+      <div className="overflow-y-auto mt-2 h-[340px] select-none font-mono text-xs scrollbar-thin">
         <div className="space-y-1">
           {recentTrades.length === 0 && <div className="text-center text-gray-500 font-sans py-4">{NO_DATA}</div>}
           {recentTrades.map((trade, idx) => {

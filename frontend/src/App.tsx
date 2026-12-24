@@ -63,7 +63,7 @@ export default function App() {
   }
 
   return (
-    <div className={`min-h-screen ${theme === 'dark' ? 'bg-[#0b0e11]' : 'bg-gray-100'} flex flex-col transition-colors duration-200`}>
+    <div className={`min-h-screen ${activeTab === 'terminal' ? 'lg:h-screen' : ''} ${theme === 'dark' ? 'bg-[#0b0e11]' : 'bg-gray-100'} flex flex-col transition-colors duration-200`}>
       {/* TOP NAVBAR */}
       <header className="bg-[#12161a] border-b border-trading-border px-4 py-3 flex items-center justify-between text-white shadow-md">
         <div className="flex items-center space-x-6">
@@ -194,9 +194,9 @@ export default function App() {
       </header>
 
       {/* MAIN VIEW AREA */}
-      <main className="flex-1 p-4 overflow-hidden flex flex-col">
+      <main className="flex-1 min-h-0 p-4 overflow-hidden flex flex-col">
         {activeTab === 'terminal' && (
-          <div className="flex-1 grid grid-cols-1 lg:grid-cols-4 gap-4 h-full overflow-y-auto lg:overflow-hidden">
+          <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-4 lg:grid-rows-1 gap-4 overflow-y-auto lg:overflow-hidden">
             {/* Left sidebar: Watchlist */}
             <div className="lg:col-span-1 h-full lg:overflow-hidden rounded-xl border border-trading-border shadow-lg">
               <WatchList />

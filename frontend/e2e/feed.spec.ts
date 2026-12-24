@@ -91,3 +91,17 @@ test('banyak pesan user.orders digabung dan keadaan terakhir dimuat', async ({ p
   await expect(page.getByText('$2,222.00').first()).toBeVisible({ timeout: 2000 });
   expect(requests - before).toBeLessThanOrEqual(3);
 });
+
+test('daftar transaksi panjang menggulir di dalam panelnya', async ({ page, backend }) => {
+  void backend;
+  await fakeFeed(page);
+  const trades = Array.from({ length: 100 }, (_, i) => ({
+    id: `T${i}`, symbol: 'AAPL', price: 100, quantity: 1, executed_at: new Date(Date.now() - i).toISOString(),
+    buyer_order_id: `B${i}`, seller_order_id: `S${i}`,
+  }));
+  await page.route('**/api/market/trades/AAPL', route => route.fulfill({ json: trades }));
+  await registerAndLogin(page);
+  const panel = page.getByText('Recent Trades (AAPL)').locator('..');
+  await expect.poll(() => panel.getByText('$100.00').count()).toBe(100);
+  expect((await panel.boundingBox())!.height).toBeLessThan(700);
+});
