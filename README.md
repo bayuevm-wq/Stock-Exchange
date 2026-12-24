@@ -11,6 +11,8 @@ Sistem bursa saham real-time dengan arsitektur berkinerja tinggi. Proyek ini dil
 - **Monitoring**: Integrasi langsung dengan Prometheus dan Grafana untuk metrik performa (koneksi aktif, latensi transaksi, dll).
 - **Frontend & Mobile**: Dilengkapi dengan Web Dashboard berbasis React (Vite) dan aplikasi Android asli (Kotlin).
 
+> **Status Android:** aplikasinya bisa di-build menjadi APK debug dan diperiksa di CI, tetapi untuk sementara tidak cocok dengan format API yang baru (uang dalam sen, kolom berakhiran `_cents`). Aplikasinya juga belum diuji berjalan.
+
 ## 🛠️ Tech Stack
 
 - **Backend**: Golang (Go 1.22+ dengan ServeMux)
