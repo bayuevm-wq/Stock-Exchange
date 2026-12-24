@@ -42,9 +42,14 @@ test('server mati: tetap login dan menulis Belum ada data', async ({ page, backe
   await expect(page.locator('body')).not.toContainText(/\$\s?\d|\d%\s*(\n|$)|[+-]\d+\.\d+%/);
 });
 
-test('server menyala ulang: token lama keluar ke halaman login', async ({ page, backend }) => {
+test('server menyala ulang: tetap login dengan saldo yang sama', async ({ page, backend }) => {
   await registerAndLogin(page);
+  const balance = page.getByText('Available Balance:').locator('+ span');
+  await expect(balance).toHaveText('$10,000.00');
   await backend.stop();
   await backend.start();
-  await expect(page.getByRole('button', { name: 'Connect Account' })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText('Terputus')).toBeHidden({ timeout: 15_000 });
+  await page.reload();
+  await expect(balance).toHaveText('$10,000.00');
+  await expect(page.getByTitle('Log Out')).toBeVisible();
 });
