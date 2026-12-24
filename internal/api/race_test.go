@@ -18,9 +18,10 @@ import (
 
 // Membaca API selagi engine berjalan. Jalankan dengan -race.
 func TestReadAPIWhileEngineRuns(t *testing.T) {
-	coord, events := matching.NewEngineCoordinator([]string{"AAPL"})
 	pm := risk.NewPortfolioManager()
+	coord, events := matching.NewEngineCoordinator([]string{"AAPL"}, pm)
 	h := NewAPIHandler(coord, pm)
+	pm.GrantShares(1, "AAPL", 1_000_000, 1_000_000) // admin menjadi penjual
 	h.StartEventConsumer(events)
 	coord.Start()
 	defer coord.Stop()

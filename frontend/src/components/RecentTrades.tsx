@@ -1,4 +1,4 @@
-import { tradeKey, useTradingStore } from '../store/useTradingStore';
+import { useTradingStore } from '../store/useTradingStore';
 import { NO_DATA } from '../lib/format';
 import { money } from '../lib/money';
 
@@ -29,7 +29,7 @@ export function RecentTrades() {
 
             return (
               <div
-                key={tradeKey(trade)}
+                key={trade.id}
                 className="grid grid-cols-3 text-right py-1 hover:bg-trading-darkBg transition-colors"
               >
                 <span className={`text-left font-semibold ${color}`}>

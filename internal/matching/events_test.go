@@ -28,7 +28,7 @@ func place(t *testing.T, ec *EngineCoordinator, id string, user int64, side mode
 
 // Data di event tidak boleh berubah setelah event dikirim.
 func TestEventsCarryCopies(t *testing.T) {
-	ec, ch := NewEngineCoordinator([]string{"AAPL"})
+	ec, ch := NewEngineCoordinator([]string{"AAPL"}, noRisk{})
 	ec.Start()
 	defer ec.Stop()
 
@@ -55,7 +55,7 @@ func TestEventsCarryCopies(t *testing.T) {
 
 // Setiap kali terisi, maker dan taker mendapat event pembaruan order.
 func TestEveryFillUpdatesMakerAndTaker(t *testing.T) {
-	ec, ch := NewEngineCoordinator([]string{"AAPL"})
+	ec, ch := NewEngineCoordinator([]string{"AAPL"}, noRisk{})
 	ec.Start()
 	defer ec.Stop()
 

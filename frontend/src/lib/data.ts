@@ -9,14 +9,14 @@ export const refreshAccount = coalesce(async () => {
   const { token } = useTradingStore.getState();
   if (!token) return;
   const [portfolio, openOrders, orderHistory] = await Promise.all([
-    getJSON<{ balance_cents: number; positions: Position[] | null }>('/portfolio'),
+    getJSON<{ balance_cents: number; reserved_cents: number; positions: Position[] | null }>('/portfolio'),
     getJSON<Order[]>('/orders/open'),
     getJSON<Order[]>('/orders/history'),
   ]);
   if (useTradingStore.getState().token !== token) return;
   // Yang gagal dimuat dibiarkan: data terakhir tetap tampil.
   useTradingStore.setState({
-    ...(portfolio && { balance: portfolio.balance_cents, positions: portfolio.positions ?? [] }),
+    ...(portfolio && { balance: portfolio.balance_cents, reserved: portfolio.reserved_cents, positions: portfolio.positions ?? [] }),
     ...(openOrders && { openOrders }),
     ...(orderHistory && { orderHistory }),
   });

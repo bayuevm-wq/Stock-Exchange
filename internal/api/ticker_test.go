@@ -28,13 +28,23 @@ func getTicker(t *testing.T, h *APIHandler) map[string]any {
 }
 
 func TestTickerComesFromTrades(t *testing.T) {
-	coord, events := matching.NewEngineCoordinator([]string{"AAPL"})
-	h := NewAPIHandler(coord, risk.NewPortfolioManager())
+	pm := risk.NewPortfolioManager()
+	coord, events := matching.NewEngineCoordinator([]string{"AAPL"}, pm)
+	h := NewAPIHandler(coord, pm)
+	// Dua pengguna: order yang bertemu order sendiri dibatalkan.
+	for _, id := range []int64{2, 3} {
+		pm.AddUser(&model.User{ID: id, BalanceCents: 1_000_000})
+		pm.GrantShares(id, "AAPL", 100, 100)
+	}
 	h.StartEventConsumer(events)
 	coord.Start()
 	defer coord.Stop()
 	place := func(id string, side model.Side, priceCents, qty int64) {
-		coord.PlaceOrder(&model.Order{ID: id, UserID: 1, Symbol: "AAPL", Side: side,
+		user := int64(2) // pembeli
+		if side == model.SideSell {
+			user = 3
+		}
+		coord.PlaceOrder(&model.Order{ID: id, UserID: user, Symbol: "AAPL", Side: side,
 			Type: model.OrderTypeLimit, PriceCents: priceCents, Quantity: qty})
 	}
 

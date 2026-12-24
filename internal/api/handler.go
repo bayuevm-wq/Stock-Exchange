@@ -3,12 +3,14 @@ package api
 import (
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"sync"
 	"sync/atomic"
 
+	"github.com/antigravity/exchange/internal/book"
 	"github.com/antigravity/exchange/internal/market"
 	"github.com/antigravity/exchange/internal/matching"
 	"github.com/antigravity/exchange/internal/model"
@@ -23,7 +25,6 @@ type APIHandler struct {
 	dbUsersByID      map[int64]*model.User  // ID -> User
 	userPasswords    map[string]string      // Username -> Bcrypt Hash
 	userIDs          int64
-	orderIDCounter   int64
 
 	// History and open orders cache
 	openOrders    map[int64]map[string]*model.Order // UserID -> OrderID -> Order
@@ -65,7 +66,7 @@ func NewAPIHandler(coord *matching.EngineCoordinator, pm *risk.PortfolioManager)
 	}
 
 	// Create a default system admin/sim bot user
-	admin := &model.User{ID: 1, Username: "admin", BalanceCents: 10_000_000_000} // $100 juta
+	admin := &model.User{ID: 1, Username: "admin", BalanceCents: 10_000_000_000, IsAdmin: true} // $100 juta
 	handler.dbUsers["admin"] = admin
 	handler.dbUsersByID[1] = admin
 	hash, _ := bcrypt.GenerateFromPassword([]byte("admin123"), bcrypt.DefaultCost)
@@ -85,16 +86,13 @@ func (h *APIHandler) StartEventConsumer(eventChan <-chan *matching.EngineEvent) 
 			switch event.Type {
 			// Order di event adalah salinan: simpan penggantinya, jangan diubah.
 			case matching.EventOrderAccepted:
-				order := event.Data.(*model.Order)
-				h.portfolioManager.UpdateLastPrice(order.Symbol, order.PriceCents)
-				h.storeOrder(order)
+				h.storeOrder(event.Data.(*model.Order))
 
 			case matching.EventOrderUpdated, matching.EventOrderCancelled, matching.EventOrderRejected:
 				h.storeOrder(event.Data.(*model.Order))
 
 			case matching.EventTrade:
 				trade := event.Data.(*model.Trade)
-				h.portfolioManager.ProcessTradeUpdates(trade)
 				ticker = &matching.EngineEvent{
 					Type:      matching.EventTicker,
 					Symbol:    trade.Symbol,
@@ -137,8 +135,12 @@ func (h *APIHandler) StartEventConsumer(eventChan <-chan *matching.EngineEvent) 
 }
 
 // storeOrder menaruh order di daftar terbuka, atau memindahkannya ke riwayat
-// bila statusnya sudah final. Pemanggil memegang h.mu.
+// bila statusnya sudah final. Order bot tidak disimpan: jumlahnya tumbuh tanpa
+// batas dan tidak ada yang membacanya. Pemanggil memegang h.mu.
 func (h *APIHandler) storeOrder(order *model.Order) {
+	if h.portfolioManager.IsBot(order.UserID) {
+		return
+	}
 	switch order.Status {
 	case model.StatusPending, model.StatusPartiallyFilled:
 		if h.openOrders[order.UserID] == nil {
@@ -156,6 +158,25 @@ func writeError(w http.ResponseWriter, status int, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(map[string]string{"error": message})
+}
+
+// writeOrderError memilih status HTTP untuk penolakan dari engine atau modul risiko.
+func writeOrderError(w http.ResponseWriter, err error) {
+	for _, clientError := range []error{
+		risk.ErrInsufficientBalance, risk.ErrInsufficientPosition, risk.ErrNoLiquidity,
+		risk.ErrInvalidSide, risk.ErrInvalidType, risk.ErrMarketPrice, risk.ErrInvalidQuantity,
+		risk.ErrOrderExceedsLimit, risk.ErrInvalidOrderPrice, matching.ErrStopModify,
+	} {
+		if errors.Is(err, clientError) {
+			writeError(w, http.StatusBadRequest, "risk check failed: "+err.Error())
+			return
+		}
+	}
+	if errors.Is(err, book.ErrOrderNotFound) || errors.Is(err, matching.ErrEngineNotFound) {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeError(w, http.StatusInternalServerError, "matching engine error: "+err.Error())
 }
 
 // decodeBody menolak kolom yang tidak dikenal, supaya klien lama yang masih
@@ -309,7 +330,7 @@ func (h *APIHandler) HandlePlaceOrder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	order := &model.Order{
-		ID:             fmt.Sprintf("ORD-%d", atomic.AddInt64(&h.orderIDCounter, 1)),
+		ID:             rand.Text(),
 		UserID:         userInfo.UserID,
 		Symbol:         req.Symbol,
 		Side:           model.Side(req.Side),
@@ -319,23 +340,14 @@ func (h *APIHandler) HandlePlaceOrder(w http.ResponseWriter, r *http.Request) {
 		StopPriceCents: req.StopPriceCents,
 	}
 
-	// 1. Get best ask for risk checks
-	bestAsk := int64(0)
-	snap, err := h.coordinator.GetSnapshot(order.Symbol, 1)
-	if err == nil && len(snap.Asks) > 0 {
-		bestAsk = snap.Asks[0].PriceCents
-	}
-
-	// 2. Pre-trade checks
-	if err := h.portfolioManager.PreTradeCheck(order, bestAsk); err != nil {
-		http.Error(w, fmt.Sprintf(`{"error":"risk check failed: %v"}`, err), http.StatusBadRequest)
+	// Bentuk order diperiksa di sini; saldo diperiksa dan dikunci di engine.
+	if err := risk.ValidateOrder(order); err != nil {
+		writeOrderError(w, err)
 		return
 	}
-
-	// 3. Dispatch to matching engine coordinator
 	placed, err := h.coordinator.PlaceOrder(order)
 	if err != nil {
-		http.Error(w, fmt.Sprintf(`{"error":"matching engine error: %v"}`, err), http.StatusInternalServerError)
+		writeOrderError(w, err)
 		return
 	}
 
@@ -358,9 +370,10 @@ func (h *APIHandler) HandleCancelOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	success, err := h.coordinator.CancelOrder(symbol, orderID)
+	userInfo := r.Context().Value(UserContextKey).(UserInfo)
+	success, err := h.coordinator.CancelOrder(symbol, orderID, userInfo.UserID)
 	if err != nil {
-		http.Error(w, fmt.Sprintf(`{"error":"failed to cancel: %v"}`, err), http.StatusInternalServerError)
+		writeOrderError(w, err)
 		return
 	}
 
@@ -391,16 +404,15 @@ func (h *APIHandler) HandleModifyOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Hanya order LIMIT yang menunggu di book, jadi harga wajib diisi. Diperiksa
-	// di sini, sebelum engine membatalkan order lama.
+	// Hanya order LIMIT yang menunggu di book, jadi harga wajib diisi.
 	if err := risk.ValidateAmounts(model.OrderTypeLimit, req.Quantity, req.PriceCents, 0); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	err := h.coordinator.ModifyOrder(symbol, orderID, req.PriceCents, req.Quantity)
-	if err != nil {
-		http.Error(w, fmt.Sprintf(`{"error":"failed to modify: %v"}`, err), http.StatusInternalServerError)
+	userInfo := r.Context().Value(UserContextKey).(UserInfo)
+	if err := h.coordinator.ModifyOrder(symbol, orderID, userInfo.UserID, req.PriceCents, req.Quantity); err != nil {
+		writeOrderError(w, err)
 		return
 	}
 
@@ -507,7 +519,7 @@ func (h *APIHandler) HandleGetTrades(w http.ResponseWriter, r *http.Request) {
 func (h *APIHandler) HandleGetPortfolio(w http.ResponseWriter, r *http.Request) {
 	userInfo := r.Context().Value(UserContextKey).(UserInfo)
 
-	balance, positions, totalEquity, err := h.portfolioManager.GetPortfolio(userInfo.UserID)
+	account, err := h.portfolioManager.GetAccount(userInfo.UserID)
 	if err != nil {
 		http.Error(w, fmt.Sprintf(`{"error":"%v"}`, err), http.StatusInternalServerError)
 		return
@@ -515,7 +527,7 @@ func (h *APIHandler) HandleGetPortfolio(w http.ResponseWriter, r *http.Request) 
 
 	// Calculate realized/unrealized PnL
 	var realizedPnL, unrealizedPnL int64
-	for _, pos := range positions {
+	for _, pos := range account.Positions {
 		realizedPnL += pos.RealizedPnLCents
 		unrealizedPnL += pos.UnrealizedPnLCents
 	}
@@ -524,9 +536,10 @@ func (h *APIHandler) HandleGetPortfolio(w http.ResponseWriter, r *http.Request) 
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"user_id":              userInfo.UserID,
 		"username":             userInfo.Username,
-		"balance_cents":        balance,
-		"positions":            positions,
-		"total_equity_cents":   totalEquity,
+		"balance_cents":        account.BalanceCents,
+		"reserved_cents":       account.ReservedCents,
+		"positions":            account.Positions,
+		"total_equity_cents":   account.TotalEquityCents,
 		"realized_pnl_cents":   realizedPnL,
 		"unrealized_pnl_cents": unrealizedPnL,
 	})

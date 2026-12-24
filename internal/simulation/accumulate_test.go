@@ -4,15 +4,23 @@ import (
 	"testing"
 
 	"github.com/antigravity/exchange/internal/matching"
+	"github.com/antigravity/exchange/internal/model"
 	"github.com/antigravity/exchange/internal/risk"
 )
 
 func newTestSimulator(t *testing.T, symbols []string) (*Simulator, *matching.EngineCoordinator, chan *matching.EngineEvent) {
 	t.Helper()
-	coord, events := matching.NewEngineCoordinator(symbols)
+	pm := risk.NewPortfolioManager()
+	for _, id := range []int64{userID, sellerID} {
+		pm.AddUser(&model.User{ID: id, BalanceCents: 100_000_000})
+		for _, symbol := range symbols {
+			pm.GrantShares(id, symbol, 100, 100)
+		}
+	}
+	coord, events := matching.NewEngineCoordinator(symbols, pm)
 	coord.Start()
 	t.Cleanup(coord.Stop)
-	return NewSimulator(coord, risk.NewPortfolioManager(), symbols), coord, events
+	return NewSimulator(coord, pm, symbols), coord, events
 }
 
 func drain(events chan *matching.EngineEvent) []*matching.EngineEvent {
@@ -32,8 +40,9 @@ func TestBotOrdersDoNotAccumulate(t *testing.T) {
 	sim, coord, events := newTestSimulator(t, symbols)
 	sim.seedInitialLiquidity()
 
-	// 20 order awal + 10 order market maker + 1 order trend per saham.
-	const limit = 31
+	// 10 order market maker + 1 order trend per saham; order awal dibersihkan
+	// langkah pertama.
+	const limit = 11
 	prev := map[string]*int64{"AAPL": new(int64), "MSFT": new(int64)}
 	for step := range 200 {
 		for _, symbol := range symbols {

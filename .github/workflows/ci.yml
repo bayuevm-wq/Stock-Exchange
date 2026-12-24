@@ -30,6 +30,9 @@ jobs:
       - run: go vet ./...
       - run: go build ./...
       - run: go test -race ./...
+      # Di bawah -race tes ini hanya menjalankan satu jam simulasi.
+      - name: Bot bertahan 24 jam simulasi
+        run: go test -count=1 -run '^TestBotsSurviveADay$' -v ./internal/simulation
 
   frontend:
     name: Frontend

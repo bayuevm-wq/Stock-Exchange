@@ -28,13 +28,9 @@ export interface MarketTicker {
 
 export interface Trade {
   id: string;
-  buyer_id: number;
-  seller_id: number;
   symbol: string;
   price_cents: number;
   quantity: number;
-  buyer_order_id: string;
-  seller_order_id: string;
   executed_at: string;
 }
 
@@ -56,6 +52,7 @@ export interface Position {
   user_id: number;
   symbol: string;
   quantity: number;
+  reserved_quantity: number; // dikunci order jual aktif
   cost_basis_cents: number;
   realized_pnl_cents: number;
   unrealized_pnl_cents: number;
@@ -89,6 +86,7 @@ export interface Candlestick {
 // Data akun bernilai null sampai server mengirimkannya.
 const emptyAccount = {
   balance: null,
+  reserved: null,
   positions: null,
   openOrders: null,
   orderHistory: null,
@@ -104,7 +102,8 @@ interface TradingState {
   orderBook: OrderBook | null;
   recentTrades: Trade[];
   candles: Candlestick[];
-  balance: number | null;
+  balance: number | null; // total, termasuk yang terkunci
+  reserved: number | null;
   positions: Position[] | null;
   openOrders: Order[] | null;
   orderHistory: Order[] | null;
@@ -123,8 +122,9 @@ interface TradingState {
   resetMarket: () => void;
 }
 
-// ID transaksi berbasis waktu bisa kembar, jadi pasangan ordernya ikut dipakai.
-export const tradeKey = (trade: Trade) => `${trade.id}/${trade.buyer_order_id}/${trade.seller_order_id}`;
+// Dana yang bisa dipakai: total dikurangi yang dikunci order beli aktif.
+export const availableCash = (state: { balance: number | null; reserved: number | null }) =>
+  state.balance === null || state.reserved === null ? null : state.balance - state.reserved;
 
 const storedUser = (): User | null => {
   const raw = localStorage.getItem('user');
@@ -175,7 +175,7 @@ export const useTradingStore = create<TradingState>((set) => ({
 
   // Terbaru di depan; gabungan data awal dan siaran tanpa kembar.
   mergeTrades: (trades) => set((state) => {
-    const byKey = new Map([...state.recentTrades, ...trades].map((t) => [tradeKey(t), t]));
+    const byKey = new Map([...state.recentTrades, ...trades].map((t) => [t.id, t]));
     const recentTrades = [...byKey.values()]
       .sort((a, b) => Date.parse(b.executed_at) - Date.parse(a.executed_at))
       .slice(0, 100);

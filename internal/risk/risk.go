@@ -1,3 +1,9 @@
+// Package risk menyimpan saldo, posisi, dan kuncian dana serta saham.
+//
+// Setiap order aktif punya satu kuncian: order beli mengunci dana sebesar batas
+// harganya kali sisa lembar, order jual mengunci sisa lembarnya. Pemeriksaan dan
+// penguncian terjadi di bawah satu lock, dan engine memanggilnya langsung, jadi
+// saldo sudah final saat order dibalas.
 package risk
 
 import (
@@ -16,6 +22,12 @@ var (
 	ErrOrderExceedsLimit    = errors.New("order quantity exceeds maximum allowed limit")
 	ErrInvalidOrderPrice    = errors.New("order price must be between $0.01 and $1,000,000.00")
 	ErrInvalidQuantity      = errors.New("order quantity must be at least 1 share")
+	ErrInvalidSide          = errors.New("side must be BUY or SELL")
+	ErrInvalidType          = errors.New("type must be LIMIT, MARKET, or STOP")
+	ErrMarketPrice          = errors.New("market order must not carry a price; price_cents must be 0")
+	ErrNoLiquidity          = errors.New("cannot place market buy order; no ask liquidity available")
+	ErrUnknownUser          = errors.New("user not found")
+	ErrReservation          = errors.New("order reservation is missing or already exists")
 )
 
 // Batas order. Hasil kali keduanya (1e14 sen) jauh di bawah batas int64.
@@ -23,6 +35,23 @@ const (
 	MaxOrderQuantity = 1_000_000   // lembar per order
 	MaxPriceCents    = 100_000_000 // $1.000.000
 )
+
+// ValidateOrder memeriksa bentuk order baru, tanpa melihat saldo.
+func ValidateOrder(order *model.Order) error {
+	if order.Side != model.SideBuy && order.Side != model.SideSell {
+		return ErrInvalidSide
+	}
+	switch order.Type {
+	case model.OrderTypeLimit, model.OrderTypeStop:
+	case model.OrderTypeMarket:
+		if order.PriceCents != 0 {
+			return ErrMarketPrice
+		}
+	default:
+		return ErrInvalidType
+	}
+	return ValidateAmounts(order.Type, order.Quantity, order.PriceCents, order.StopPriceCents)
+}
 
 // ValidateAmounts memeriksa jumlah dan harga sebuah order baru atau perubahan.
 // Harga 0 berarti tidak diisi, dan hanya sah bila harganya memang tidak wajib.
@@ -40,6 +69,24 @@ func ValidateAmounts(orderType model.OrderType, quantity, priceCents, stopPriceC
 		return ErrInvalidOrderPrice
 	}
 	return nil
+}
+
+// capAbove adalah reference ditambah 5%, dibulatkan ke atas.
+func capAbove(reference int64) int64 { return (reference*105 + 99) / 100 }
+
+// buyLimit adalah harga per lembar tertinggi yang boleh dibayar order beli,
+// sekaligus harga yang dananya dikunci.
+func buyLimit(order *model.Order, bestAskCents int64) (int64, error) {
+	switch {
+	case order.PriceCents > 0: // LIMIT, atau STOP dengan harga limit
+		return order.PriceCents, nil
+	case order.Type == model.OrderTypeStop:
+		return capAbove(order.StopPriceCents), nil
+	case bestAskCents <= 0:
+		return 0, ErrNoLiquidity
+	default:
+		return capAbove(bestAskCents), nil
+	}
 }
 
 // releasedCost adalah bagian total biaya yang keluar saat sold dari held lembar
@@ -64,18 +111,37 @@ type LeaderboardEntry struct {
 	UnrealizedPnLCents  int64  `json:"unrealized_pnl_cents"`
 }
 
+// Account adalah keadaan satu pengguna pada satu saat.
+type Account struct {
+	BalanceCents     int64 // total, termasuk yang terkunci
+	ReservedCents    int64
+	TotalEquityCents int64
+	Positions        []*model.Position
+}
+
+// reservation adalah kuncian milik satu order aktif.
+type reservation struct {
+	userID    int64
+	symbol    string
+	side      model.Side
+	unitCents int64 // dana terkunci per lembar; hanya untuk beli
+	quantity  int64 // sisa lembar yang masih terkunci
+}
+
 type PortfolioManager struct {
-	users      map[int64]*model.User
-	positions  map[int64]map[string]*model.Position
-	lastPrices map[string]int64
-	mu         sync.RWMutex
+	users        map[int64]*model.User
+	positions    map[int64]map[string]*model.Position
+	lastPrices   map[string]int64
+	reservations map[string]*reservation // ID order -> kuncian
+	mu           sync.RWMutex
 }
 
 func NewPortfolioManager() *PortfolioManager {
 	return &PortfolioManager{
-		users:      make(map[int64]*model.User),
-		positions:  make(map[int64]map[string]*model.Position),
-		lastPrices: make(map[string]int64),
+		users:        make(map[int64]*model.User),
+		positions:    make(map[int64]map[string]*model.Position),
+		lastPrices:   make(map[string]int64),
+		reservations: make(map[string]*reservation),
 	}
 }
 
@@ -100,38 +166,181 @@ func (pm *PortfolioManager) GetUser(userID int64) (*model.User, bool) {
 	return &copyUser, true
 }
 
-func (pm *PortfolioManager) UpdateLastPrice(symbol string, priceCents int64) {
+// IsBot menandai pengguna buatan simulator.
+func (pm *PortfolioManager) IsBot(userID int64) bool {
+	pm.mu.RLock()
+	defer pm.mu.RUnlock()
+	u, exists := pm.users[userID]
+	return exists && u.IsBot
+}
+
+// position mengembalikan posisi pengguna, membuatnya bila belum ada. Pemanggil
+// memegang pm.mu dan sudah memastikan penggunanya ada.
+func (pm *PortfolioManager) position(userID int64, symbol string) *model.Position {
+	pos, exists := pm.positions[userID][symbol]
+	if !exists {
+		pos = &model.Position{UserID: userID, Symbol: symbol}
+		pm.positions[userID][symbol] = pos
+	}
+	return pos
+}
+
+// GrantShares memberi modal saham di luar bursa. Ini bukan transaksi, jadi saldo
+// dan harga terakhir tidak berubah.
+func (pm *PortfolioManager) GrantShares(userID int64, symbol string, quantity, costCents int64) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
-	pm.lastPrices[symbol] = priceCents
+	if _, exists := pm.users[userID]; !exists {
+		return
+	}
+	pos := pm.position(userID, symbol)
+	pos.Quantity += quantity
+	pos.CostBasisCents += costCents
+}
+
+// available memeriksa bahwa dana atau saham yang belum terkunci cukup untuk
+// kuncian r. released adalah kuncian lama yang akan digantikan, bila ada.
+// Pemanggil memegang pm.mu.
+func (pm *PortfolioManager) available(r reservation, released reservation) error {
+	user := pm.users[r.userID]
+	if r.side == model.SideBuy {
+		free := user.BalanceCents - user.ReservedCents + released.unitCents*released.quantity
+		if need := r.unitCents * r.quantity; free < need {
+			return fmt.Errorf("%w (has: %s, needs: %s)", ErrInsufficientBalance,
+				model.FormatCents(free), model.FormatCents(need))
+		}
+		return nil
+	}
+	free := released.quantity
+	if pos, exists := pm.positions[r.userID][r.symbol]; exists {
+		free += pos.Quantity - pos.ReservedQuantity
+	}
+	if free < r.quantity {
+		return fmt.Errorf("%w (has: %d, needs: %d)", ErrInsufficientPosition, free, r.quantity)
+	}
+	return nil
+}
+
+// lock menambah (atau, bila quantity negatif, mengurangi) angka terkunci milik
+// kuncian r. Pemanggil memegang pm.mu.
+func (pm *PortfolioManager) lock(r *reservation, quantity int64) {
+	if r.side == model.SideBuy {
+		pm.users[r.userID].ReservedCents += r.unitCents * quantity
+	} else {
+		pm.position(r.userID, r.symbol).ReservedQuantity += quantity
+	}
+}
+
+// Reserve memeriksa order baru lalu mengunci dana atau sahamnya sekaligus, dan
+// mengisi order.LimitCents untuk order beli.
+func (pm *PortfolioManager) Reserve(order *model.Order, bestAskCents int64) error {
+	if err := ValidateOrder(order); err != nil {
+		return err
+	}
+	r := reservation{userID: order.UserID, symbol: order.Symbol, side: order.Side, quantity: order.Quantity}
+	if order.Side == model.SideBuy {
+		limit, err := buyLimit(order, bestAskCents)
+		if err != nil {
+			return err
+		}
+		r.unitCents = limit
+	}
+
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	if _, exists := pm.users[order.UserID]; !exists {
+		return fmt.Errorf("%w: %d", ErrUnknownUser, order.UserID)
+	}
+	if _, exists := pm.reservations[order.ID]; exists {
+		return ErrReservation
+	}
+	if err := pm.available(r, reservation{}); err != nil {
+		return err
+	}
+	pm.lock(&r, r.quantity)
+	pm.reservations[order.ID] = &r
+	order.LimitCents = r.unitCents
+	return nil
+}
+
+// Replace menukar kuncian sebuah order LIMIT dengan kuncian untuk harga dan
+// jumlah barunya. Bila tidak cukup, kuncian lama tidak berubah.
+func (pm *PortfolioManager) Replace(orderID string, priceCents, quantity int64) error {
+	if err := ValidateAmounts(model.OrderTypeLimit, quantity, priceCents, 0); err != nil {
+		return err
+	}
+
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	old, exists := pm.reservations[orderID]
+	if !exists {
+		return ErrReservation
+	}
+	next := *old
+	next.quantity = quantity
+	if next.side == model.SideBuy {
+		next.unitCents = priceCents
+	}
+	if err := pm.available(next, *old); err != nil {
+		return err
+	}
+	pm.lock(old, -old.quantity)
+	pm.lock(&next, next.quantity)
+	*old = next
+	return nil
+}
+
+// Release melepas sisa kuncian sebuah order. Aman dipanggil lebih dari sekali:
+// kuncian hanya dilepas satu kali.
+func (pm *PortfolioManager) Release(orderID string) {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	if r, exists := pm.reservations[orderID]; exists {
+		pm.lock(r, -r.quantity)
+		delete(pm.reservations, orderID)
+	}
+}
+
+// consume melepas kuncian sebanyak lembar yang baru terisi. Pemanggil memegang pm.mu.
+func (pm *PortfolioManager) consume(orderID string, userID int64, side model.Side, quantity int64) {
+	r, exists := pm.reservations[orderID]
+	if !exists || r.userID != userID || r.side != side {
+		return
+	}
+	quantity = min(quantity, r.quantity)
+	pm.lock(r, -quantity)
+	r.quantity -= quantity
+	if r.quantity == 0 {
+		delete(pm.reservations, orderID)
+	}
 }
 
 func (pm *PortfolioManager) GetPortfolio(userID int64) (int64, []*model.Position, int64, error) {
+	account, err := pm.GetAccount(userID)
+	return account.BalanceCents, account.Positions, account.TotalEquityCents, err
+}
+
+// GetAccount membaca saldo, kuncian, dan posisi di bawah satu lock.
+func (pm *PortfolioManager) GetAccount(userID int64) (Account, error) {
 	pm.mu.RLock()
 	defer pm.mu.RUnlock()
 
 	user, exists := pm.users[userID]
 	if !exists {
-		return 0, nil, 0, fmt.Errorf("user not found: %d", userID)
+		return Account{}, fmt.Errorf("%w: %d", ErrUnknownUser, userID)
 	}
 
-	positionsMap, hasPos := pm.positions[userID]
-	var positions []*model.Position
-	portfolioVal := int64(0)
-
-	if hasPos {
-		for _, pos := range positionsMap {
-			// Hitung di salinan: hanya read lock yang dipegang.
-			copyPos := *pos
-			value := pm.marketValue(pos)
-			copyPos.UnrealizedPnLCents = value - pos.CostBasisCents
-			portfolioVal += value
-			positions = append(positions, &copyPos)
-		}
+	account := Account{BalanceCents: user.BalanceCents, ReservedCents: user.ReservedCents,
+		TotalEquityCents: user.BalanceCents}
+	for _, pos := range pm.positions[userID] {
+		// Hitung di salinan: hanya read lock yang dipegang.
+		copyPos := *pos
+		value := pm.marketValue(pos)
+		copyPos.UnrealizedPnLCents = value - pos.CostBasisCents
+		account.TotalEquityCents += value
+		account.Positions = append(account.Positions, &copyPos)
 	}
-
-	totalEquity := user.BalanceCents + portfolioVal
-	return user.BalanceCents, positions, totalEquity, nil
+	return account, nil
 }
 
 // marketValue menilai posisi pada harga transaksi terakhir. Tanpa transaksi,
@@ -143,90 +352,33 @@ func (pm *PortfolioManager) marketValue(pos *model.Position) int64 {
 	return pos.CostBasisCents
 }
 
-// PreTradeCheck validates that the user can place this order.
-// For BUY limit orders, we check if they have enough balance: price * quantity.
-// For SELL limit/market orders, we check if they have enough shares in their position.
-func (pm *PortfolioManager) PreTradeCheck(order *model.Order, bestAskCents int64) error {
-	if err := ValidateAmounts(order.Type, order.Quantity, order.PriceCents, order.StopPriceCents); err != nil {
-		return err
-	}
-
-	pm.mu.RLock()
-	defer pm.mu.RUnlock()
-
-	user, exists := pm.users[order.UserID]
-	if !exists {
-		return fmt.Errorf("user not found: %d", order.UserID)
-	}
-
-	if order.Side == model.SideBuy {
-		price := order.PriceCents
-		if order.Type != model.OrderTypeLimit && price == 0 {
-			// Market Buy requires estimated cash based on the best ask price
-			price = bestAskCents
-			if price <= 0 {
-				return errors.New("cannot place market buy order; no ask liquidity available")
-			}
-		}
-		requiredCash := price * order.Quantity
-
-		if user.BalanceCents < requiredCash {
-			return fmt.Errorf("%w (has: %s, needs: %s)", ErrInsufficientBalance,
-				model.FormatCents(user.BalanceCents), model.FormatCents(requiredCash))
-		}
-	} else {
-		// Sell Order checks positions
-		userPositions, hasPos := pm.positions[order.UserID]
-		if !hasPos {
-			return ErrInsufficientPosition
-		}
-
-		pos, exists := userPositions[order.Symbol]
-		if !exists || pos.Quantity < order.Quantity {
-			hasQty := int64(0)
-			if exists {
-				hasQty = pos.Quantity
-			}
-			return fmt.Errorf("%w (has: %d, needs: %d)", ErrInsufficientPosition, hasQty, order.Quantity)
-		}
-	}
-
-	return nil
-}
-
-// ProcessTradeUpdates updates balances, position quantities, cost basis, and realized PnL.
+// ProcessTradeUpdates menyelesaikan satu transaksi: kuncian kedua order dilepas
+// sebanyak yang terisi, lalu saldo, posisi, biaya, dan harga terakhir diubah.
+// Order beli yang terisi lebih murah dari batasnya mendapat selisihnya kembali,
+// karena yang dilepas adalah batas harga dan yang dibayar harga transaksi.
 func (pm *PortfolioManager) ProcessTradeUpdates(trade *model.Trade) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
+
+	pm.consume(trade.BuyerOrderID, trade.BuyerID, model.SideBuy, trade.Quantity)
+	pm.consume(trade.SellerOrderID, trade.SellerID, model.SideSell, trade.Quantity)
 
 	// Update last price
 	pm.lastPrices[trade.Symbol] = trade.PriceCents
 	tradeValue := trade.PriceCents * trade.Quantity
 
 	// 1. Process Buyer
-	buyer, hasBuyer := pm.users[trade.BuyerID]
-	if hasBuyer {
+	if buyer, ok := pm.users[trade.BuyerID]; ok {
 		buyer.BalanceCents -= tradeValue
-
-		buyerPosMap := pm.positions[trade.BuyerID]
-		pos, exists := buyerPosMap[trade.Symbol]
-		if !exists {
-			pos = &model.Position{UserID: trade.BuyerID, Symbol: trade.Symbol}
-			buyerPosMap[trade.Symbol] = pos
-		}
-
+		pos := pm.position(trade.BuyerID, trade.Symbol)
 		pos.Quantity += trade.Quantity
 		pos.CostBasisCents += tradeValue
 	}
 
 	// 2. Process Seller
-	seller, hasSeller := pm.users[trade.SellerID]
-	if hasSeller {
+	if seller, ok := pm.users[trade.SellerID]; ok {
 		seller.BalanceCents += tradeValue
-
-		sellerPosMap := pm.positions[trade.SellerID]
-		pos, exists := sellerPosMap[trade.Symbol]
-		if exists {
+		if pos, exists := pm.positions[trade.SellerID][trade.Symbol]; exists {
 			// Laba terealisasi = hasil jual dikurangi biaya yang keluar.
 			released := releasedCost(pos.CostBasisCents, trade.Quantity, pos.Quantity)
 			pos.RealizedPnLCents += tradeValue - released
@@ -237,13 +389,17 @@ func (pm *PortfolioManager) ProcessTradeUpdates(trade *model.Trade) {
 }
 
 // GetLeaderboard calculates real-time equity (Balance + PortfolioValue) and returns rankings.
+// Bot dan admin tidak ikut.
 func (pm *PortfolioManager) GetLeaderboard() []LeaderboardEntry {
 	pm.mu.RLock()
 	defer pm.mu.RUnlock()
 
-	var entries []LeaderboardEntry
+	entries := []LeaderboardEntry{}
 
 	for id, u := range pm.users {
+		if u.IsBot || u.IsAdmin {
+			continue
+		}
 		var portfolioVal, unrealizedPnL, realizedPnL int64
 
 		for _, pos := range pm.positions[id] {

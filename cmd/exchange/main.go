@@ -26,11 +26,12 @@ func main() {
 	symbols := []string{"AAPL", "MSFT", "GOOG", "AMZN", "TSLA"}
 
 	// 2. Initialize Core Components
-	// Engine Coordinator and event channel
-	coordinator, eventChan := matching.NewEngineCoordinator(symbols)
-
 	// Portfolio and Risk Manager
 	portfolioManager := risk.NewPortfolioManager()
+
+	// Engine Coordinator and event channel. Engine menyelesaikan transaksi
+	// langsung ke portfolio manager.
+	coordinator, eventChan := matching.NewEngineCoordinator(symbols, portfolioManager)
 
 	// WebSocket Hub
 	hub := websocket.NewHub()

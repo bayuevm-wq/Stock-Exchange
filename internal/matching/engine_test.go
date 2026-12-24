@@ -11,7 +11,7 @@ import (
 
 func TestEngine_LimitAndStopOrders(t *testing.T) {
 	eventChan := make(chan *EngineEvent, 100)
-	engine := NewEngine("AAPL", eventChan)
+	engine := NewEngine("AAPL", eventChan, noRisk{})
 	engine.Start()
 	defer engine.Stop()
 
@@ -94,7 +94,7 @@ func TestEngine_LimitAndStopOrders(t *testing.T) {
 
 func BenchmarkEngine_MatchingThroughput(b *testing.B) {
 	eventChan := make(chan *EngineEvent, 100000)
-	engine := NewEngine("AAPL", eventChan)
+	engine := NewEngine("AAPL", eventChan, noRisk{})
 	engine.Start()
 	defer engine.Stop()
 
@@ -134,7 +134,7 @@ func BenchmarkEngine_MatchingThroughput(b *testing.B) {
 			engine.inChan <- &PlaceOrderCmd{
 				Order: &model.Order{
 					ID:         fmt.Sprintf("S-%d", id),
-					UserID:     int64(id),
+					UserID:     int64(-id - 1), // bukan pembelinya
 					Symbol:     "AAPL",
 					Side:       model.SideSell,
 					Type:       model.OrderTypeLimit,

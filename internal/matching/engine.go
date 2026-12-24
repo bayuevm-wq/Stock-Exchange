@@ -12,7 +12,18 @@ import (
 
 var (
 	ErrEngineNotFound = errors.New("matching engine not found for symbol")
+	ErrStopModify     = errors.New("stop order cannot be modified; cancel it and place a new one")
 )
+
+// Ledger menyimpan saldo dan kuncian. Engine memanggilnya di goroutine-nya
+// sendiri sebelum membalas perintah, jadi saat balasan sampai ke pemanggil,
+// saldo, posisi, dan kuncian sudah final.
+type Ledger interface {
+	Reserve(order *model.Order, bestAskCents int64) error
+	Replace(orderID string, priceCents, quantity int64) error
+	ProcessTradeUpdates(trade *model.Trade)
+	Release(orderID string)
+}
 
 type EventType string
 
@@ -44,11 +55,13 @@ type PlaceOrderCmd struct {
 
 type CancelOrderCmd struct {
 	OrderID string
+	UserID  int64
 	Res     chan bool
 }
 
 type ModifyOrderCmd struct {
 	OrderID       string
+	UserID        int64
 	NewPriceCents int64
 	NewQuantity   int64
 	Res           chan error
@@ -58,12 +71,17 @@ type countOrdersCmd struct {
 	res chan map[int64]int
 }
 
+type activeOrdersCmd struct {
+	res chan []model.Order
+}
+
 type Engine struct {
 	Symbol     string
 	OrderBook  *book.OrderBook
 	stopOrders []*model.Order
 	inChan     chan interface{}
 	eventChan  chan<- *EngineEvent
+	ledger     Ledger
 	lastPrice  int64
 	active     bool
 	wg         sync.WaitGroup
@@ -84,16 +102,19 @@ type fill struct {
 	maker, taker model.Order
 }
 
-func NewEngine(symbol string, eventChan chan<- *EngineEvent) *Engine {
+func NewEngine(symbol string, eventChan chan<- *EngineEvent, ledger Ledger) *Engine {
 	e := &Engine{
 		Symbol:     symbol,
 		OrderBook:  book.NewOrderBook(symbol),
 		stopOrders: make([]*model.Order, 0),
 		inChan:     make(chan interface{}, 10000), // High buffer to prevent API blocking
 		eventChan:  eventChan,
+		ledger:     ledger,
 		active:     false,
 	}
 	e.OrderBook.OnFill = func(trade *model.Trade, maker, taker *model.Order) {
+		// Diselesaikan saat itu juga, bukan lewat antrean event.
+		e.ledger.ProcessTradeUpdates(trade)
 		e.fills = append(e.fills, fill{trade: *trade, maker: *maker, taker: *taker})
 	}
 	return e
@@ -125,21 +146,31 @@ func (e *Engine) run() {
 			c.Result = order
 			c.Res <- err
 		case *CancelOrderCmd:
-			c.Res <- e.handleCancelOrder(c.OrderID)
+			c.Res <- e.handleCancelOrder(c.UserID, c.OrderID)
 		case *ModifyOrderCmd:
-			c.Res <- e.handleModifyOrder(c.OrderID, c.NewPriceCents, c.NewQuantity)
+			c.Res <- e.handleModifyOrder(c.UserID, c.OrderID, c.NewPriceCents, c.NewQuantity)
 		case *countOrdersCmd:
 			c.res <- e.OrderBook.OrdersByUser()
+		case *activeOrdersCmd:
+			orders := e.OrderBook.Orders()
+			for _, order := range e.stopOrders {
+				orders = append(orders, *order)
+			}
+			c.res <- orders
 		}
 	}
 }
 
 func (e *Engine) handlePlaceOrder(order *model.Order) error {
+	// Periksa dan kunci dana atau saham sebelum order berlaku, termasuk STOP.
+	_, bestAsk, _ := e.OrderBook.GetSpread()
+	if err := e.ledger.Reserve(order, bestAsk); err != nil {
+		order.Status = model.StatusRejected
+		return err
+	}
+
 	// If it's a Stop order, keep it in the stopOrders queue
 	if order.Type == model.OrderTypeStop {
-		if order.StopPriceCents <= 0 {
-			return errors.New("stop price must be positive for stop orders")
-		}
 		e.stopOrders = append(e.stopOrders, order)
 		order.Status = model.StatusPending
 		e.publishOrder(EventOrderAccepted, order)
@@ -154,6 +185,7 @@ func (e *Engine) execute(order *model.Order) error {
 	_, err := e.OrderBook.AddOrder(order)
 	fills := e.takeFills()
 	if err != nil {
+		e.ledger.Release(order.ID)
 		order.Status = model.StatusRejected
 		e.publishOrder(EventOrderRejected, order)
 		return err
@@ -162,7 +194,8 @@ func (e *Engine) execute(order *model.Order) error {
 	e.publishAccepted(order)
 	e.publishFills(fills)
 	if order.Status == model.StatusCancelled {
-		// Sisa order market yang tidak terisi.
+		// Sisa yang hangus: order market, atau order yang bertemu order sendiri.
+		e.ledger.Release(order.ID)
 		e.publishOrder(EventOrderCancelled, order)
 	}
 	if len(fills) > 0 {
@@ -203,12 +236,16 @@ func (e *Engine) publishFills(fills []fill) {
 	}
 }
 
-func (e *Engine) handleCancelOrder(orderID string) bool {
+func (e *Engine) handleCancelOrder(userID int64, orderID string) bool {
 	// Check stop orders first
 	for i, order := range e.stopOrders {
 		if order.ID == orderID {
+			if order.UserID != userID {
+				return false
+			}
 			order.Status = model.StatusCancelled
 			e.stopOrders = append(e.stopOrders[:i], e.stopOrders[i+1:]...)
+			e.ledger.Release(orderID)
 			e.publishOrder(EventOrderCancelled, order)
 			return true
 		}
@@ -216,12 +253,13 @@ func (e *Engine) handleCancelOrder(orderID string) bool {
 
 	// Try in order book
 	order, ok := e.OrderBook.GetOrder(orderID)
-	if !ok {
+	if !ok || order.UserID != userID {
 		return false
 	}
 
 	success := e.OrderBook.CancelOrder(orderID)
 	if success {
+		e.ledger.Release(orderID)
 		e.publishOrder(EventOrderCancelled, order)
 		// Publish book snapshot update
 		e.publishSnapshot()
@@ -229,37 +267,32 @@ func (e *Engine) handleCancelOrder(orderID string) bool {
 	return success
 }
 
-func (e *Engine) handleModifyOrder(orderID string, newPriceCents, newQuantity int64) error {
-	// Cancel and replace
+// handleModifyOrder mengganti order: cek pemilik, tukar kuncian, baru ganti
+// ordernya. Kegagalan di dua langkah pertama tidak menyentuh order lama.
+func (e *Engine) handleModifyOrder(userID int64, orderID string, newPriceCents, newQuantity int64) error {
+	for _, stop := range e.stopOrders {
+		if stop.ID == orderID && stop.UserID == userID {
+			return ErrStopModify
+		}
+	}
 	order, ok := e.OrderBook.GetOrder(orderID)
-	if !ok {
+	if !ok || order.UserID != userID {
 		return book.ErrOrderNotFound
 	}
-
-	_, err := e.OrderBook.ModifyOrder(orderID, newPriceCents, newQuantity)
-	fills := e.takeFills()
-	if err != nil {
+	if err := e.ledger.Replace(orderID, newPriceCents, newQuantity); err != nil {
 		return err
 	}
 
+	// Cancel and replace: order pengganti antre dari belakang.
+	replacement := *order
+	replacement.PriceCents, replacement.Quantity = newPriceCents, newQuantity
+	if replacement.Side == model.SideBuy {
+		replacement.LimitCents = newPriceCents
+	}
+	e.OrderBook.CancelOrder(orderID)
 	// Order cancelled event for old order
 	e.publishOrder(EventOrderCancelled, order)
-
-	// Order pengganti ada di book, atau sudah habis terisi.
-	newOrder, ok := e.OrderBook.GetOrder(orderID)
-	if !ok && len(fills) > 0 {
-		newOrder, ok = &fills[len(fills)-1].taker, true
-	}
-	if ok {
-		e.publishAccepted(newOrder)
-		e.publishFills(fills)
-		if len(fills) > 0 {
-			e.checkStopOrders()
-		}
-		e.publishSnapshot()
-	}
-
-	return nil
+	return e.execute(&replacement)
 }
 
 func (e *Engine) checkStopOrders() {
@@ -369,12 +402,12 @@ type EngineCoordinator struct {
 	mu        sync.RWMutex
 }
 
-func NewEngineCoordinator(symbols []string) (*EngineCoordinator, chan *EngineEvent) {
+func NewEngineCoordinator(symbols []string, ledger Ledger) (*EngineCoordinator, chan *EngineEvent) {
 	eventChan := make(chan *EngineEvent, 100000)
 	engines := make(map[string]*Engine)
 
 	for _, s := range symbols {
-		engines[s] = NewEngine(s, eventChan)
+		engines[s] = NewEngine(s, eventChan, ledger)
 	}
 
 	return &EngineCoordinator{
@@ -426,7 +459,8 @@ func (ec *EngineCoordinator) PlaceOrder(order *model.Order) (model.Order, error)
 	}
 }
 
-func (ec *EngineCoordinator) CancelOrder(symbol, orderID string) (bool, error) {
+// CancelOrder hanya membatalkan order milik userID.
+func (ec *EngineCoordinator) CancelOrder(symbol, orderID string, userID int64) (bool, error) {
 	ec.mu.RLock()
 	eng, exists := ec.engines[symbol]
 	ec.mu.RUnlock()
@@ -438,6 +472,7 @@ func (ec *EngineCoordinator) CancelOrder(symbol, orderID string) (bool, error) {
 	res := make(chan bool, 1)
 	cmd := &CancelOrderCmd{
 		OrderID: orderID,
+		UserID:  userID,
 		Res:     res,
 	}
 
@@ -449,7 +484,8 @@ func (ec *EngineCoordinator) CancelOrder(symbol, orderID string) (bool, error) {
 	}
 }
 
-func (ec *EngineCoordinator) ModifyOrder(symbol, orderID string, newPriceCents, newQuantity int64) error {
+// ModifyOrder hanya mengubah order milik userID.
+func (ec *EngineCoordinator) ModifyOrder(symbol, orderID string, userID, newPriceCents, newQuantity int64) error {
 	ec.mu.RLock()
 	eng, exists := ec.engines[symbol]
 	ec.mu.RUnlock()
@@ -461,6 +497,7 @@ func (ec *EngineCoordinator) ModifyOrder(symbol, orderID string, newPriceCents, 
 	res := make(chan error, 1)
 	cmd := &ModifyOrderCmd{
 		OrderID:       orderID,
+		UserID:        userID,
 		NewPriceCents: newPriceCents,
 		NewQuantity:   newQuantity,
 		Res:           res,
@@ -486,6 +523,22 @@ func (ec *EngineCoordinator) OrdersByUser(symbol string) (map[int64]int, error) 
 	}
 
 	cmd := &countOrdersCmd{res: make(chan map[int64]int, 1)}
+	eng.inChan <- cmd
+	return <-cmd.res, nil
+}
+
+// ActiveOrders mengembalikan salinan semua order yang menunggu di book dan
+// semua order STOP, ditanyakan lewat goroutine engine.
+func (ec *EngineCoordinator) ActiveOrders(symbol string) ([]model.Order, error) {
+	ec.mu.RLock()
+	eng, exists := ec.engines[symbol]
+	ec.mu.RUnlock()
+
+	if !exists {
+		return nil, fmt.Errorf("%w: %s", ErrEngineNotFound, symbol)
+	}
+
+	cmd := &activeOrdersCmd{res: make(chan []model.Order, 1)}
 	eng.inChan <- cmd
 	return <-cmd.res, nil
 }

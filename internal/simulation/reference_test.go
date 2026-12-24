@@ -7,10 +7,15 @@ import (
 	"github.com/antigravity/exchange/internal/model"
 )
 
-const userID = 999
+// Pembeli dan penjual dipisah: order yang bertemu order sendiri dibatalkan.
+const userID, sellerID = 999, 998
 
 func userOrder(coord *matching.EngineCoordinator, id string, side model.Side, priceCents int64) {
-	coord.PlaceOrder(&model.Order{ID: id, UserID: userID, Symbol: "MSFT", Side: side,
+	user := int64(userID)
+	if side == model.SideSell {
+		user = sellerID
+	}
+	coord.PlaceOrder(&model.Order{ID: id, UserID: user, Symbol: "MSFT", Side: side,
 		Type: model.OrderTypeLimit, PriceCents: priceCents, Quantity: 1})
 }
 
@@ -82,7 +87,7 @@ func TestTrendBotIgnoresUserOrders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := counts[sim.botUsers[3].ID]; n != 0 {
+	if n := counts[sim.botUsers[botTrend].ID]; n != 0 {
 		t.Errorf("bot trend memasang %d order hanya karena order pengguna", n)
 	}
 }

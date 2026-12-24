@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { percent, roundPercent, volume } from './lib/format';
 import { money } from './lib/money';
-import { useTradingStore } from './store/useTradingStore';
+import { availableCash, useTradingStore } from './store/useTradingStore';
 import { useWebSocket } from './hooks/useWebSocket';
 import { Auth } from './components/Auth';
 import { WatchList } from './components/WatchList';
@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 
 export default function App() {
-  const { token, user, balance, selectedSymbol, tickers, logout, priceTicks } = useTradingStore();
+  const { token, user, balance, reserved, selectedSymbol, tickers, logout, priceTicks } = useTradingStore();
 
   // Start Real-Time WebSocket stream
   const { status } = useWebSocket();
@@ -178,7 +178,7 @@ export default function App() {
             <div className="hidden sm:block text-left text-xs">
               <div className="font-bold text-white leading-tight">{user?.username}</div>
               <div className="text-trading-green font-mono font-semibold">
-                {money(balance)}
+                {money(availableCash({ balance, reserved }))}
               </div>
             </div>
           </div>
