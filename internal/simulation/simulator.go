@@ -50,6 +50,21 @@ const (
 // 1/200 = 0,5%, paling sedikit 1 sen supaya saham murah tidak macet.
 const referenceMoveDivisor = 200
 
+// pullDivisor mengatur tarikan harga acuan ke harga awal. Tiap langkah market
+// maker, harga acuan bergeser (1 - acuan/awal) / pullDivisor dari harganya:
+// hampir tidak terasa di dekat harga awal, makin kuat makin jauh. Tanpa ini
+// harga acuan bergerak acak tanpa batas.
+const pullDivisor = 5000
+
+const (
+	makerLevels = 8 // level per sisi milik market maker
+
+	// Jarak antarlevel, dalam per sepuluh ribu dari harga acuan.
+	minLevelGap = 1
+	maxLevelGap = 4
+	trendOffset = 3
+)
+
 // minPriceCents adalah harga terendah yang boleh dipasang bot.
 const minPriceCents = 1
 
@@ -67,9 +82,30 @@ func quote(reference, offset int64) (bid, ask int64) {
 	return max(reference-offset, minPriceCents), reference + offset
 }
 
+// proportion adalah perTenThousand/10.000 dari harga, paling sedikit 1 sen.
+func proportion(priceCents, perTenThousand int64) int64 {
+	return max(priceCents*perTenThousand/10_000, 1)
+}
+
 // between mengembalikan bilangan acak low..high, termasuk keduanya.
-func between(low, high int64) int64 {
-	return low + rand.Int64N(high-low+1)
+func (s *Simulator) between(low, high int64) int64 {
+	return low + s.intN(high-low+1)
+}
+
+// ladder mengembalikan harga bid dan ask di makerLevels level berbeda, dari
+// yang terdekat dengan harga acuan. Bid berhenti di 1 sen, jadi saham yang
+// sangat murah punya level bid lebih sedikit.
+func (s *Simulator) ladder(reference int64) (bids, asks []int64) {
+	var offset int64
+	for range makerLevels {
+		offset += proportion(reference, s.between(minLevelGap, maxLevelGap))
+		bid, ask := quote(reference, offset)
+		asks = append(asks, ask)
+		if len(bids) == 0 || bid < bids[len(bids)-1] {
+			bids = append(bids, bid)
+		}
+	}
+	return bids, asks
 }
 
 type Simulator struct {
@@ -92,7 +128,12 @@ type Simulator struct {
 	// Harga acuan bot per saham. Sengaja tidak diambil dari order book, supaya
 	// order pengguna tidak bisa menggeser harga bot.
 	reference map[string]int64
+	pullRest  map[string]int64 // sisa tarikan yang belum genap 1 sen
 	refMu     sync.Mutex
+
+	// intN mengembalikan bilangan acak 0..n-1. Tes menggantinya dengan sumber
+	// ber-seed; bawaannya aman dipanggil dari banyak goroutine.
+	intN func(n int64) int64
 }
 
 func NewSimulator(coord *matching.EngineCoordinator, pm *risk.PortfolioManager, symbols []string) *Simulator {
@@ -102,6 +143,8 @@ func NewSimulator(coord *matching.EngineCoordinator, pm *risk.PortfolioManager, 
 		symbols:     symbols,
 		stopChan:    make(chan struct{}),
 		reference:   make(map[string]int64),
+		pullRest:    make(map[string]int64),
+		intN:        rand.Int64N,
 		botOrders:   make(map[botSymbol][]string),
 	}
 
@@ -156,14 +199,8 @@ func (s *Simulator) seedInitialLiquidity() {
 		price := startPrice(symbol)
 		bot := s.botUsers[botMaker].ID
 
-		// Seed 10 bid levels and 10 ask levels. Dilacak, supaya langkah market
-		// maker pertama membersihkannya.
-		for i := 1; i <= 10; i++ {
-			bidPrice, askPrice := quote(price, int64(i)*10)
-			qty := between(100, 999)
-			s.placeTracked(bot, symbol, model.SideBuy, bidPrice, qty)
-			s.placeTracked(bot, symbol, model.SideSell, askPrice, qty)
-		}
+		// Dilacak, supaya langkah market maker pertama membersihkannya.
+		s.placeLadder(bot, symbol, price, 100, 999)
 	}
 }
 
@@ -207,6 +244,17 @@ func (s *Simulator) clearBotOrders(userID int64, symbol string) {
 	}
 }
 
+// placeLadder memasang order beli dan jual di semua level sekitar harga acuan.
+func (s *Simulator) placeLadder(userID int64, symbol string, reference, minQty, maxQty int64) {
+	bids, asks := s.ladder(reference)
+	for _, price := range bids {
+		s.placeTracked(userID, symbol, model.SideBuy, price, s.between(minQty, maxQty))
+	}
+	for _, price := range asks {
+		s.placeTracked(userID, symbol, model.SideSell, price, s.between(minQty, maxQty))
+	}
+}
+
 // referencePrice mengembalikan harga acuan saat ini.
 func (s *Simulator) referencePrice(symbol string) int64 {
 	s.refMu.Lock()
@@ -227,6 +275,20 @@ func (s *Simulator) advanceReference(symbol string) int64 {
 	}
 	s.refMu.Lock()
 	defer s.refMu.Unlock()
+	s.reference[symbol] = price
+	return price
+}
+
+// pullTowardStart menarik harga acuan sedikit ke harga awal. Pecahan sen
+// dikumpulkan sampai genap, supaya tarikan kecil tidak hilang dibulatkan.
+func (s *Simulator) pullTowardStart(symbol string, price int64) int64 {
+	start := startPrice(symbol)
+	s.refMu.Lock()
+	defer s.refMu.Unlock()
+	pull := s.pullRest[symbol] + price*(start-price)
+	unit := start * pullDivisor
+	s.pullRest[symbol] = pull % unit
+	price = max(price+pull/unit, minPriceCents)
 	s.reference[symbol] = price
 	return price
 }
@@ -255,15 +317,10 @@ func (s *Simulator) marketMakerStep(symbol string) {
 	// Cancel old MM orders
 	s.clearBotOrders(bot, symbol)
 
-	midPrice := s.advanceReference(symbol)
+	midPrice := s.pullTowardStart(symbol, s.advanceReference(symbol))
 
 	// Place new layered bids/asks around the reference price
-	for i := 1; i <= 5; i++ {
-		bidPrice, askPrice := quote(midPrice, int64(i)*between(5, 15))
-		qty := between(10, 209)
-		s.placeTracked(bot, symbol, model.SideBuy, bidPrice, qty)
-		s.placeTracked(bot, symbol, model.SideSell, askPrice, qty)
-	}
+	s.placeLadder(bot, symbol, midPrice, 10, 209)
 }
 
 func (s *Simulator) runNoiseTraderBot(symbol string) {
@@ -285,10 +342,10 @@ func (s *Simulator) runNoiseTraderBot(symbol string) {
 func (s *Simulator) noiseStep(symbol string) {
 	// Execute a random market buy or sell order
 	side := model.SideBuy
-	if rand.IntN(2) == 0 {
+	if s.intN(2) == 0 {
 		side = model.SideSell
 	}
-	s.place(crand.Text(), s.botUsers[botNoise].ID, symbol, side, 0, between(1, 50))
+	s.place(crand.Text(), s.botUsers[botNoise].ID, symbol, side, 0, s.between(1, 50))
 }
 
 func (s *Simulator) runTrendFollowerBot(symbol string) {
@@ -330,8 +387,8 @@ func (s *Simulator) trendStep(symbol string, prevPrice *int64) {
 		return
 	}
 
-	qty := between(50, 199)
-	bidPrice, askPrice := quote(midPrice, 10)
+	qty := s.between(50, 199)
+	bidPrice, askPrice := quote(midPrice, proportion(midPrice, trendOffset))
 	side := model.SideBuy
 	price := askPrice // aggressive buy limit
 	if priceDiff < 0 {
@@ -372,17 +429,17 @@ func (s *Simulator) runShockGenerator() {
 // rollShock memutuskan apakah ada guncangan kali ini, di saham dan arah mana.
 func (s *Simulator) rollShock() (string, model.Side, bool) {
 	// 15% chance to trigger a shock
-	if rand.IntN(100) >= 15 {
+	if s.intN(100) >= 15 {
 		return "", "", false
 	}
 	// Pick a random symbol
-	symbol := s.symbols[rand.IntN(len(s.symbols))]
-	if rand.IntN(2) == 0 {
+	symbol := s.symbols[s.intN(int64(len(s.symbols)))]
+	if s.intN(2) == 0 {
 		return symbol, model.SideBuy, true
 	}
 	return symbol, model.SideSell, true
 }
 
 func (s *Simulator) shockStep(symbol string, side model.Side) {
-	s.place(crand.Text(), s.botUsers[botShock].ID, symbol, side, 0, between(500, 1999))
+	s.place(crand.Text(), s.botUsers[botShock].ID, symbol, side, 0, s.between(500, 1999))
 }

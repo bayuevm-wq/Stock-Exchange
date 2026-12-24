@@ -40,9 +40,9 @@ func TestBotOrdersDoNotAccumulate(t *testing.T) {
 	sim, coord, events := newTestSimulator(t, symbols)
 	sim.seedInitialLiquidity()
 
-	// 10 order market maker + 1 order trend per saham; order awal dibersihkan
+	// 16 order market maker + 1 order trend per saham; order awal dibersihkan
 	// langkah pertama.
-	const limit = 11
+	const limit = 2*makerLevels + 1
 	prev := map[string]*int64{"AAPL": new(int64), "MSFT": new(int64)}
 	for step := range 200 {
 		for _, symbol := range symbols {
