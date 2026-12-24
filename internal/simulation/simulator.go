@@ -2,7 +2,7 @@ package simulation
 
 import (
 	"fmt"
-	"math/rand"
+	"math/rand/v2"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -19,22 +19,39 @@ type botSymbol struct {
 	symbol string
 }
 
-var startPrices = map[string]float64{
-	"AAPL": 175.0,
-	"MSFT": 415.0,
-	"GOOG": 170.0,
-	"AMZN": 180.0,
-	"TSLA": 175.0,
+// Harga awal dalam sen.
+var startPrices = map[string]int64{
+	"AAPL": 17500,
+	"MSFT": 41500,
+	"GOOG": 17000,
+	"AMZN": 18000,
+	"TSLA": 17500,
 }
 
-// maxReferenceMove membatasi perubahan harga acuan per langkah (0,5%).
-const maxReferenceMove = 0.005
+// referenceMoveDivisor membatasi perubahan harga acuan per langkah:
+// 1/200 = 0,5%, paling sedikit 1 sen supaya saham murah tidak macet.
+const referenceMoveDivisor = 200
 
-func startPrice(symbol string) float64 {
+// minPriceCents adalah harga terendah yang boleh dipasang bot.
+const minPriceCents = 1
+
+func startPrice(symbol string) int64 {
 	if price, ok := startPrices[symbol]; ok {
 		return price
 	}
-	return 100.0
+	return 10000
+}
+
+// quote mengembalikan harga bid dan ask di sekitar harga acuan. offset minimal
+// 1 sen, jadi bid selalu di bawah ask.
+func quote(reference, offset int64) (bid, ask int64) {
+	offset = max(offset, 1)
+	return max(reference-offset, minPriceCents), reference + offset
+}
+
+// between mengembalikan bilangan acak low..high, termasuk keduanya.
+func between(low, high int64) int64 {
+	return low + rand.Int64N(high-low+1)
 }
 
 type Simulator struct {
@@ -55,7 +72,7 @@ type Simulator struct {
 
 	// Harga acuan bot per saham. Sengaja tidak diambil dari order book, supaya
 	// order pengguna tidak bisa menggeser harga bot.
-	reference map[string]float64
+	reference map[string]int64
 	refMu     sync.Mutex
 }
 
@@ -65,16 +82,16 @@ func NewSimulator(coord *matching.EngineCoordinator, pm *risk.PortfolioManager, 
 		portfolio:   pm,
 		symbols:     symbols,
 		stopChan:    make(chan struct{}),
-		reference:   make(map[string]float64),
+		reference:   make(map[string]int64),
 		botOrders:   make(map[botSymbol][]string),
 	}
 
 	// Register 5 simulation bots with huge balances
 	for i := 0; i < 5; i++ {
 		bot := &model.User{
-			ID:       int64(200 + i),
-			Username: fmt.Sprintf("sim_bot_%d", i),
-			Balance:  1000000000.0, // $1 Billion virtual cash
+			ID:           int64(200 + i),
+			Username:     fmt.Sprintf("sim_bot_%d", i),
+			BalanceCents: 100_000_000_000, // $1 Billion virtual cash
 		}
 		pm.AddUser(bot)
 		sim.botUsers = append(sim.botUsers, bot)
@@ -119,32 +136,32 @@ func (s *Simulator) seedInitialLiquidity() {
 
 		// Seed 10 bid levels and 10 ask levels
 		for i := 1; i <= 10; i++ {
-			offset := float64(i) * 0.10
-			qty := 100.0 + rand.Float64()*900.0
+			bidPrice, askPrice := quote(price, int64(i)*10)
+			qty := between(100, 999)
 
 			// Bid
 			bidOrder := &model.Order{
-				ID:        fmt.Sprintf("SIM-SEED-B-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol),
-				UserID:    bot.ID,
-				Symbol:    symbol,
-				Side:      model.SideBuy,
-				Type:      model.OrderTypeLimit,
-				Price:     price - offset,
-				Quantity:  qty,
-				CreatedAt: time.Now(),
+				ID:         fmt.Sprintf("SIM-SEED-B-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol),
+				UserID:     bot.ID,
+				Symbol:     symbol,
+				Side:       model.SideBuy,
+				Type:       model.OrderTypeLimit,
+				PriceCents: bidPrice,
+				Quantity:   qty,
+				CreatedAt:  time.Now(),
 			}
 			s.coordinator.PlaceOrder(bidOrder)
 
 			// Ask
 			askOrder := &model.Order{
-				ID:        fmt.Sprintf("SIM-SEED-S-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol),
-				UserID:    bot.ID,
-				Symbol:    symbol,
-				Side:      model.SideSell,
-				Type:      model.OrderTypeLimit,
-				Price:     price + offset,
-				Quantity:  qty,
-				CreatedAt: time.Now(),
+				ID:         fmt.Sprintf("SIM-SEED-S-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol),
+				UserID:     bot.ID,
+				Symbol:     symbol,
+				Side:       model.SideSell,
+				Type:       model.OrderTypeLimit,
+				PriceCents: askPrice,
+				Quantity:   qty,
+				CreatedAt:  time.Now(),
 			}
 			s.coordinator.PlaceOrder(askOrder)
 		}
@@ -171,7 +188,7 @@ func (s *Simulator) clearBotOrders(userID int64, symbol string) {
 }
 
 // referencePrice mengembalikan harga acuan saat ini.
-func (s *Simulator) referencePrice(symbol string) float64 {
+func (s *Simulator) referencePrice(symbol string) int64 {
 	s.refMu.Lock()
 	defer s.refMu.Unlock()
 	if price, ok := s.reference[symbol]; ok {
@@ -182,11 +199,11 @@ func (s *Simulator) referencePrice(symbol string) float64 {
 
 // advanceReference mendekatkan harga acuan ke harga transaksi terakhir, paling
 // banyak maxReferenceMove per langkah.
-func (s *Simulator) advanceReference(symbol string) float64 {
+func (s *Simulator) advanceReference(symbol string) int64 {
 	price := s.referencePrice(symbol)
 	if last := s.coordinator.LastTradePrice(symbol); last > 0 {
-		limit := price * maxReferenceMove
-		price += max(-limit, min(limit, last-price))
+		limit := max(price/referenceMoveDivisor, 1)
+		price = max(price+max(-limit, min(limit, last-price)), minPriceCents)
 	}
 	s.refMu.Lock()
 	defer s.refMu.Unlock()
@@ -224,35 +241,35 @@ func (s *Simulator) marketMakerStep(symbol string) {
 
 	// Place new layered bids/asks around the reference price
 	for i := 1; i <= 5; i++ {
-		offset := float64(i) * (0.05 + rand.Float64()*0.10)
-		qty := 10.0 + rand.Float64()*200.0
+		bidPrice, askPrice := quote(midPrice, int64(i)*between(5, 15))
+		qty := between(10, 209)
 
 		// Place bids (bot1)
 		bidID := fmt.Sprintf("SIM-MM-B-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol)
 		s.trackOrder(bot1.ID, symbol, bidID)
 		s.coordinator.PlaceOrder(&model.Order{
-			ID:        bidID,
-			UserID:    bot1.ID,
-			Symbol:    symbol,
-			Side:      model.SideBuy,
-			Type:      model.OrderTypeLimit,
-			Price:     midPrice - offset,
-			Quantity:  qty,
-			CreatedAt: time.Now(),
+			ID:         bidID,
+			UserID:     bot1.ID,
+			Symbol:     symbol,
+			Side:       model.SideBuy,
+			Type:       model.OrderTypeLimit,
+			PriceCents: bidPrice,
+			Quantity:   qty,
+			CreatedAt:  time.Now(),
 		})
 
 		// Place asks (bot2)
 		askID := fmt.Sprintf("SIM-MM-S-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol)
 		s.trackOrder(bot2.ID, symbol, askID)
 		s.coordinator.PlaceOrder(&model.Order{
-			ID:        askID,
-			UserID:    bot2.ID,
-			Symbol:    symbol,
-			Side:      model.SideSell,
-			Type:      model.OrderTypeLimit,
-			Price:     midPrice + offset,
-			Quantity:  qty,
-			CreatedAt: time.Now(),
+			ID:         askID,
+			UserID:     bot2.ID,
+			Symbol:     symbol,
+			Side:       model.SideSell,
+			Type:       model.OrderTypeLimit,
+			PriceCents: askPrice,
+			Quantity:   qty,
+			CreatedAt:  time.Now(),
 		})
 	}
 }
@@ -278,12 +295,12 @@ func (s *Simulator) noiseStep(symbol string) {
 
 	// Execute a random market buy or sell order
 	side := model.SideBuy
-	if rand.Float64() > 0.5 {
+	if rand.IntN(2) == 0 {
 		side = model.SideSell
 	}
 
 	// Random qty
-	qty := 1.0 + rand.Float64()*49.0 // 1 to 50 shares
+	qty := between(1, 50)
 
 	orderID := fmt.Sprintf("SIM-NOISE-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol)
 	s.coordinator.PlaceOrder(&model.Order{
@@ -303,7 +320,7 @@ func (s *Simulator) runTrendFollowerBot(symbol string) {
 	ticker := time.NewTicker(1500 * time.Millisecond)
 	defer ticker.Stop()
 
-	var prevPrice float64
+	var prevPrice int64
 
 	for {
 		select {
@@ -316,7 +333,7 @@ func (s *Simulator) runTrendFollowerBot(symbol string) {
 }
 
 // trendStep mengikuti perubahan harga sejak langkah sebelumnya.
-func (s *Simulator) trendStep(symbol string, prevPrice *float64) {
+func (s *Simulator) trendStep(symbol string, prevPrice *int64) {
 	bot := s.botUsers[3] // Trend follower bot
 
 	// Batalkan sisa order langkah sebelumnya.
@@ -336,25 +353,26 @@ func (s *Simulator) trendStep(symbol string, prevPrice *float64) {
 		return
 	}
 
-	qty := 50.0 + rand.Float64()*150.0
+	qty := between(50, 199)
+	bidPrice, askPrice := quote(midPrice, 10)
 	side := model.SideBuy
-	price := midPrice + 0.10 // aggressive buy limit
+	price := askPrice // aggressive buy limit
 	if priceDiff < 0 {
 		side = model.SideSell
-		price = midPrice - 0.10 // aggressive sell limit
+		price = bidPrice // aggressive sell limit
 	}
 
 	orderID := fmt.Sprintf("SIM-TREND-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol)
 	s.trackOrder(bot.ID, symbol, orderID)
 	s.coordinator.PlaceOrder(&model.Order{
-		ID:        orderID,
-		UserID:    bot.ID,
-		Symbol:    symbol,
-		Side:      side,
-		Type:      model.OrderTypeLimit,
-		Price:     price,
-		Quantity:  qty,
-		CreatedAt: time.Now(),
+		ID:         orderID,
+		UserID:     bot.ID,
+		Symbol:     symbol,
+		Side:       side,
+		Type:       model.OrderTypeLimit,
+		PriceCents: price,
+		Quantity:   qty,
+		CreatedAt:  time.Now(),
 	})
 }
 
@@ -371,14 +389,14 @@ func (s *Simulator) runShockGenerator() {
 			return
 		case <-ticker.C:
 			// 10% chance to trigger a shock
-			if rand.Float64() > 0.15 {
+			if rand.IntN(100) >= 15 {
 				continue
 			}
 
 			// Pick a random symbol
-			symbol := s.symbols[rand.Intn(len(s.symbols))]
+			symbol := s.symbols[rand.IntN(len(s.symbols))]
 			shockType := "CRASH"
-			if rand.Float64() > 0.5 {
+			if rand.IntN(2) == 0 {
 				shockType = "SPIKE"
 			}
 
@@ -391,7 +409,7 @@ func (s *Simulator) runShockGenerator() {
 					side = model.SideBuy
 				}
 
-				qty := 500.0 + rand.Float64()*1500.0
+				qty := between(500, 1999)
 				orderID := fmt.Sprintf("SIM-SHOCK-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol)
 
 				s.coordinator.PlaceOrder(&model.Order{

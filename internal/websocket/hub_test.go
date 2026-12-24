@@ -61,7 +61,7 @@ func TestEveryFrameIsOneJSON(t *testing.T) {
 	for i := range total {
 		hub.Broadcast <- &matching.EngineEvent{
 			Type: matching.EventTrade, Symbol: "AAPL",
-			Data: &model.Trade{ID: "T", Symbol: "AAPL", Quantity: float64(i)},
+			Data: &model.Trade{ID: "T", Symbol: "AAPL", Quantity: int64(i)},
 		}
 	}
 	for range total {
@@ -71,9 +71,9 @@ func TestEveryFrameIsOneJSON(t *testing.T) {
 
 func TestSubscribeSendsKnownTickers(t *testing.T) {
 	hub := NewHub()
-	price := 10.0
+	price := int64(1000)
 	hub.Tickers = func() []model.MarketTicker {
-		return []model.MarketTicker{{Symbol: "AAPL", LastPrice: &price}, {Symbol: "MSFT", LastPrice: &price}}
+		return []model.MarketTicker{{Symbol: "AAPL", LastPriceCents: &price}, {Symbol: "MSFT", LastPriceCents: &price}}
 	}
 	go hub.Run()
 

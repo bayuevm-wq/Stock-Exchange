@@ -4,6 +4,7 @@ import type { IChartApi, ISeriesApi, UTCTimestamp } from 'lightweight-charts';
 import { useTradingStore } from '../store/useTradingStore';
 import { BarChart2, Activity } from 'lucide-react';
 import { NO_DATA } from '../lib/format';
+import { chartDateTime, chartTick } from '../lib/time';
 
 export function TradingChart() {
   const { selectedSymbol, candles } = useTradingStore();
@@ -35,6 +36,10 @@ export function TradingChart() {
       timeScale: {
         borderColor: '#2a2e39',
         timeVisible: true,
+        tickMarkFormatter: (time: UTCTimestamp) => chartTick(time),
+      },
+      localization: {
+        timeFormatter: (time: UTCTimestamp) => chartDateTime(time),
       },
       autoSize: true,
     });
@@ -87,16 +92,17 @@ export function TradingChart() {
     // Map store candles to lightweight-charts formats
     const chartData = candles.map(c => ({
       time: Math.floor(Date.parse(c.timestamp) / 1000) as UTCTimestamp,
-      open: c.open,
-      high: c.high,
-      low: c.low,
-      close: c.close,
+      // Grafik butuh angka dolar; hanya untuk digambar.
+      open: c.open_cents / 100,
+      high: c.high_cents / 100,
+      low: c.low_cents / 100,
+      close: c.close_cents / 100,
     }));
 
     const volumeData = candles.map((c, i) => ({
       time: chartData[i].time,
       value: c.volume,
-      color: c.close >= c.open ? 'rgba(0, 192, 118, 0.3)' : 'rgba(255, 59, 48, 0.3)',
+      color: c.close_cents >= c.open_cents ? 'rgba(0, 192, 118, 0.3)' : 'rgba(255, 59, 48, 0.3)',
     }));
 
     candleSeriesRef.current.setData(chartData);

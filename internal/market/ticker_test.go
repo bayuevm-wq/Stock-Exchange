@@ -12,30 +12,30 @@ func TestWindowIs24Hours(t *testing.T) {
 	now := start
 	tracker := NewTracker()
 	tracker.now = func() time.Time { return now }
-	trade := func(price, qty float64) {
-		tracker.Add(model.Trade{Symbol: "AAPL", Price: price, Quantity: qty, ExecutedAt: now})
+	trade := func(priceCents, qty int64) {
+		tracker.Add(model.Trade{Symbol: "AAPL", PriceCents: priceCents, Quantity: qty, ExecutedAt: now})
 	}
 
-	trade(100, 1)
+	trade(10000, 1)
 	now = start.Add(23 * time.Hour)
-	trade(120, 2)
+	trade(12000, 2)
 	got := tracker.Ticker("AAPL")
-	if *got.Volume != 3 || *got.Low != 100 || *got.PriceChange != 20 {
-		t.Errorf("dalam 24 jam: volume=%v low=%v change=%v", *got.Volume, *got.Low, *got.PriceChange)
+	if *got.Volume != 3 || *got.LowCents != 10000 || *got.PriceChangeCents != 2000 {
+		t.Errorf("dalam 24 jam: volume=%v low=%v change=%v", *got.Volume, *got.LowCents, *got.PriceChangeCents)
 	}
 
 	now = start.Add(25 * time.Hour)
 	got = tracker.Ticker("AAPL")
-	if *got.Volume != 2 || *got.Low != 120 || *got.PriceChange != 0 {
-		t.Errorf("transaksi lama harus keluar: volume=%v low=%v change=%v", *got.Volume, *got.Low, *got.PriceChange)
+	if *got.Volume != 2 || *got.LowCents != 12000 || *got.PriceChangeCents != 0 {
+		t.Errorf("transaksi lama harus keluar: volume=%v low=%v change=%v", *got.Volume, *got.LowCents, *got.PriceChangeCents)
 	}
 
 	now = start.Add(72 * time.Hour)
 	got = tracker.Ticker("AAPL")
-	if *got.LastPrice != 120 || *got.Volume != 0 || got.High != nil || got.PercentChange != nil {
+	if *got.LastPriceCents != 12000 || *got.Volume != 0 || got.HighCents != nil || got.PercentChange != nil {
 		t.Errorf("tanpa transaksi 24 jam: %+v", got)
 	}
-	if never := tracker.Ticker("MSFT"); never.LastPrice != nil || never.Volume != nil {
+	if never := tracker.Ticker("MSFT"); never.LastPriceCents != nil || never.Volume != nil {
 		t.Errorf("saham tanpa transaksi harus kosong: %+v", never)
 	}
 }

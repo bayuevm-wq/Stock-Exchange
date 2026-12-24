@@ -65,7 +65,7 @@ func NewAPIHandler(coord *matching.EngineCoordinator, pm *risk.PortfolioManager)
 	}
 
 	// Create a default system admin/sim bot user
-	admin := &model.User{ID: 1, Username: "admin", Balance: 100000000.0}
+	admin := &model.User{ID: 1, Username: "admin", BalanceCents: 10_000_000_000} // $100 juta
 	handler.dbUsers["admin"] = admin
 	handler.dbUsersByID[1] = admin
 	hash, _ := bcrypt.GenerateFromPassword([]byte("admin123"), bcrypt.DefaultCost)
@@ -86,7 +86,7 @@ func (h *APIHandler) StartEventConsumer(eventChan <-chan *matching.EngineEvent) 
 			// Order di event adalah salinan: simpan penggantinya, jangan diubah.
 			case matching.EventOrderAccepted:
 				order := event.Data.(*model.Order)
-				h.portfolioManager.UpdateLastPrice(order.Symbol, order.Price)
+				h.portfolioManager.UpdateLastPrice(order.Symbol, order.PriceCents)
 				h.storeOrder(order)
 
 			case matching.EventOrderUpdated, matching.EventOrderCancelled, matching.EventOrderRejected:
@@ -151,6 +151,25 @@ func (h *APIHandler) storeOrder(order *model.Order) {
 	}
 }
 
+// writeError mengirim pesan error sebagai JSON yang sah, apa pun isinya.
+func writeError(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(map[string]string{"error": message})
+}
+
+// decodeBody menolak kolom yang tidak dikenal, supaya klien lama yang masih
+// mengirim "price" mendapat error yang jelas, bukan order dengan harga 0.
+func decodeBody(w http.ResponseWriter, r *http.Request, into any) bool {
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(into); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid body: "+err.Error())
+		return false
+	}
+	return true
+}
+
 // ----------------------------------------------------------------------------
 // AUTHENTICATION
 // ----------------------------------------------------------------------------
@@ -166,8 +185,7 @@ func (h *APIHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, `{"error":"invalid body"}`, http.StatusBadRequest)
+	if !decodeBody(w, r, &req) {
 		return
 	}
 
@@ -192,16 +210,16 @@ func (h *APIHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 
 	id := atomic.AddInt64(&h.userIDs, 1)
 	user := &model.User{
-		ID:       id,
-		Username: req.Username,
-		Balance:  10000.0, // Default initial cash balance of $10,000
+		ID:           id,
+		Username:     req.Username,
+		BalanceCents: 1_000_000, // Default initial cash balance of $10,000
 	}
 
 	h.dbUsers[req.Username] = user
 	h.dbUsersByID[id] = user
 	h.userPasswords[req.Username] = string(hash)
 
-	balance := user.Balance
+	balance := user.BalanceCents
 
 	// Add to portfolio manager. Sesudah ini saldo hanya boleh dibaca lewat manager.
 	h.portfolioManager.AddUser(user)
@@ -209,9 +227,9 @@ func (h *APIHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"status":  "success",
-		"user_id": id,
-		"balance": balance,
+		"status":        "success",
+		"user_id":       id,
+		"balance_cents": balance,
 	})
 }
 
@@ -226,8 +244,7 @@ func (h *APIHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, `{"error":"invalid body"}`, http.StatusBadRequest)
+	if !decodeBody(w, r, &req) {
 		return
 	}
 
@@ -279,35 +296,34 @@ func (h *APIHandler) HandlePlaceOrder(w http.ResponseWriter, r *http.Request) {
 	userInfo := r.Context().Value(UserContextKey).(UserInfo)
 
 	var req struct {
-		Symbol    string  `json:"symbol"`
-		Side      string  `json:"side"` // "BUY", "SELL"
-		Type      string  `json:"type"` // "LIMIT", "MARKET", "STOP"
-		Price     float64 `json:"price"`
-		Quantity  float64 `json:"quantity"`
-		StopPrice float64 `json:"stop_price,omitempty"`
+		Symbol         string `json:"symbol"`
+		Side           string `json:"side"` // "BUY", "SELL"
+		Type           string `json:"type"` // "LIMIT", "MARKET", "STOP"
+		PriceCents     int64  `json:"price_cents"`
+		Quantity       int64  `json:"quantity"`
+		StopPriceCents int64  `json:"stop_price_cents,omitempty"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, `{"error":"invalid body"}`, http.StatusBadRequest)
+	if !decodeBody(w, r, &req) {
 		return
 	}
 
 	order := &model.Order{
-		ID:        fmt.Sprintf("ORD-%d", atomic.AddInt64(&h.orderIDCounter, 1)),
-		UserID:    userInfo.UserID,
-		Symbol:    req.Symbol,
-		Side:      model.Side(req.Side),
-		Type:      model.OrderType(req.Type),
-		Price:     req.Price,
-		Quantity:  req.Quantity,
-		StopPrice: req.StopPrice,
+		ID:             fmt.Sprintf("ORD-%d", atomic.AddInt64(&h.orderIDCounter, 1)),
+		UserID:         userInfo.UserID,
+		Symbol:         req.Symbol,
+		Side:           model.Side(req.Side),
+		Type:           model.OrderType(req.Type),
+		PriceCents:     req.PriceCents,
+		Quantity:       req.Quantity,
+		StopPriceCents: req.StopPriceCents,
 	}
 
 	// 1. Get best ask for risk checks
-	bestAsk := 0.0
+	bestAsk := int64(0)
 	snap, err := h.coordinator.GetSnapshot(order.Symbol, 1)
 	if err == nil && len(snap.Asks) > 0 {
-		bestAsk = snap.Asks[0].Price
+		bestAsk = snap.Asks[0].PriceCents
 	}
 
 	// 2. Pre-trade checks
@@ -367,16 +383,22 @@ func (h *APIHandler) HandleModifyOrder(w http.ResponseWriter, r *http.Request) {
 	orderID := r.PathValue("id")
 
 	var req struct {
-		Price    float64 `json:"price"`
-		Quantity float64 `json:"quantity"`
+		PriceCents int64 `json:"price_cents"`
+		Quantity   int64 `json:"quantity"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, `{"error":"invalid body"}`, http.StatusBadRequest)
+	if !decodeBody(w, r, &req) {
 		return
 	}
 
-	err := h.coordinator.ModifyOrder(symbol, orderID, req.Price, req.Quantity)
+	// Hanya order LIMIT yang menunggu di book, jadi harga wajib diisi. Diperiksa
+	// di sini, sebelum engine membatalkan order lama.
+	if err := risk.ValidateAmounts(model.OrderTypeLimit, req.Quantity, req.PriceCents, 0); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	err := h.coordinator.ModifyOrder(symbol, orderID, req.PriceCents, req.Quantity)
 	if err != nil {
 		http.Error(w, fmt.Sprintf(`{"error":"failed to modify: %v"}`, err), http.StatusInternalServerError)
 		return
@@ -492,22 +514,21 @@ func (h *APIHandler) HandleGetPortfolio(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// Calculate realized/unrealized PnL
-	realizedPnL := 0.0
-	unrealizedPnL := 0.0
+	var realizedPnL, unrealizedPnL int64
 	for _, pos := range positions {
-		realizedPnL += pos.RealizedPnL
-		unrealizedPnL += pos.UnrealizedPnL
+		realizedPnL += pos.RealizedPnLCents
+		unrealizedPnL += pos.UnrealizedPnLCents
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"user_id":        userInfo.UserID,
-		"username":       userInfo.Username,
-		"balance":        balance,
-		"positions":      positions,
-		"total_equity":   totalEquity,
-		"realized_pnl":   realizedPnL,
-		"unrealized_pnl": unrealizedPnL,
+		"user_id":              userInfo.UserID,
+		"username":             userInfo.Username,
+		"balance_cents":        balance,
+		"positions":            positions,
+		"total_equity_cents":   totalEquity,
+		"realized_pnl_cents":   realizedPnL,
+		"unrealized_pnl_cents": unrealizedPnL,
 	})
 }
 

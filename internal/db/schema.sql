@@ -3,7 +3,7 @@ CREATE TABLE IF NOT EXISTS users (
     id BIGSERIAL PRIMARY KEY,
     username VARCHAR(50) UNIQUE NOT NULL,
     password_hash VARCHAR(255) NOT NULL,
-    balance DOUBLE PRECISION NOT NULL DEFAULT 10000.0,
+    balance_cents BIGINT NOT NULL DEFAULT 1000000,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -14,10 +14,10 @@ CREATE TABLE IF NOT EXISTS orders (
     symbol VARCHAR(10) NOT NULL,
     side VARCHAR(10) NOT NULL, -- BUY, SELL
     type VARCHAR(10) NOT NULL, -- LIMIT, MARKET, STOP
-    price DOUBLE PRECISION,
-    quantity DOUBLE PRECISION NOT NULL,
-    filled_quantity DOUBLE PRECISION DEFAULT 0.0,
-    stop_price DOUBLE PRECISION,
+    price_cents BIGINT,
+    quantity BIGINT NOT NULL,
+    filled_quantity BIGINT DEFAULT 0,
+    stop_price_cents BIGINT,
     status VARCHAR(20) NOT NULL, -- PENDING, PARTIALLY_FILLED, FILLED, CANCELLED, REJECTED
     created_at TIMESTAMP WITH TIME ZONE NOT NULL
 );
@@ -28,8 +28,8 @@ CREATE TABLE IF NOT EXISTS trades (
     buyer_id BIGINT REFERENCES users(id),
     seller_id BIGINT REFERENCES users(id),
     symbol VARCHAR(10) NOT NULL,
-    price DOUBLE PRECISION NOT NULL,
-    quantity DOUBLE PRECISION NOT NULL,
+    price_cents BIGINT NOT NULL,
+    quantity BIGINT NOT NULL,
     buyer_order_id VARCHAR(50) REFERENCES orders(id),
     seller_order_id VARCHAR(50) REFERENCES orders(id),
     executed_at TIMESTAMP WITH TIME ZONE NOT NULL
@@ -39,9 +39,9 @@ CREATE TABLE IF NOT EXISTS trades (
 CREATE TABLE IF NOT EXISTS positions (
     user_id BIGINT REFERENCES users(id),
     symbol VARCHAR(10) NOT NULL,
-    quantity DOUBLE PRECISION NOT NULL DEFAULT 0.0,
-    average_entry_price DOUBLE PRECISION NOT NULL DEFAULT 0.0,
-    realized_pnl DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+    quantity BIGINT NOT NULL DEFAULT 0,
+    cost_basis_cents BIGINT NOT NULL DEFAULT 0,
+    realized_pnl_cents BIGINT NOT NULL DEFAULT 0,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (user_id, symbol)
 );
@@ -50,11 +50,11 @@ CREATE TABLE IF NOT EXISTS positions (
 CREATE TABLE IF NOT EXISTS candlesticks (
     symbol VARCHAR(10) NOT NULL,
     timestamp TIMESTAMP WITH TIME ZONE NOT NULL,
-    open DOUBLE PRECISION NOT NULL,
-    high DOUBLE PRECISION NOT NULL,
-    low DOUBLE PRECISION NOT NULL,
-    close DOUBLE PRECISION NOT NULL,
-    volume DOUBLE PRECISION NOT NULL,
+    open_cents BIGINT NOT NULL,
+    high_cents BIGINT NOT NULL,
+    low_cents BIGINT NOT NULL,
+    close_cents BIGINT NOT NULL,
+    volume BIGINT NOT NULL,
     PRIMARY KEY (symbol, timestamp)
 );
 

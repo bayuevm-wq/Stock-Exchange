@@ -175,6 +175,8 @@ Keputusan yang berlaku untuk semua tahap:
 13. Buat respons error dengan encoder JSON, bukan `fmt.Sprintf`.
 14. Buang catatan rate limiter untuk IP yang sudah lama diam.
 15. Pesan `market.trades` dan `GET /api/market/trades` tidak boleh membocorkan ID pengguna dan ID order. Sekarang keduanya mengirim `buyer_id`, `seller_id`, `buyer_order_id`, dan `seller_order_id` ke siapa saja.
+16. Order yang gagal diubah tetap ada di bursa dan di daftar order aktif. Sekarang ordernya hilang dari bursa tetapi masih tampil aktif. Sejak tahap 3, handler HTTP menolak jumlah dan harga di luar batas sebelum sampai ke engine, tetapi engine masih membatalkan order lama lebih dulu.
+17. Order bot tidak disimpan di `openOrders` dan `orderHistory` milik handler API. Sekarang riwayatnya bertambah sekitar 80 per detik tanpa batas.
 
 **Tes wajib**
 

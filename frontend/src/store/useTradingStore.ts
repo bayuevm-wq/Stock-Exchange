@@ -1,7 +1,8 @@
 import { create } from 'zustand';
 
+// Semua kolom *_cents adalah sen bulat; quantity dan volume adalah lembar utuh.
 export interface PriceLevel {
-  price: number;
+  price_cents: number;
   quantity: number;
   orders_count: number;
 }
@@ -16,11 +17,11 @@ export interface OrderBook {
 // null berarti server belum punya datanya.
 export interface MarketTicker {
   symbol: string;
-  last_price: number | null;
-  price_change: number | null;
+  last_price_cents: number | null;
+  price_change_cents: number | null;
   percent_change: number | null;
-  high: number | null;
-  low: number | null;
+  high_cents: number | null;
+  low_cents: number | null;
   volume: number | null;
   timestamp: string | null;
 }
@@ -30,7 +31,7 @@ export interface Trade {
   buyer_id: number;
   seller_id: number;
   symbol: string;
-  price: number;
+  price_cents: number;
   quantity: number;
   buyer_order_id: string;
   seller_order_id: string;
@@ -43,10 +44,10 @@ export interface Order {
   symbol: string;
   side: 'BUY' | 'SELL';
   type: 'LIMIT' | 'MARKET' | 'STOP';
-  price: number;
+  price_cents: number;
   quantity: number;
   filled_quantity: number;
-  stop_price?: number;
+  stop_price_cents?: number;
   status: 'PENDING' | 'PARTIALLY_FILLED' | 'FILLED' | 'CANCELLED' | 'REJECTED';
   created_at: string;
 }
@@ -55,9 +56,9 @@ export interface Position {
   user_id: number;
   symbol: string;
   quantity: number;
-  average_entry_price: number;
-  realized_pnl: number;
-  unrealized_pnl: number;
+  cost_basis_cents: number;
+  realized_pnl_cents: number;
+  unrealized_pnl_cents: number;
 }
 
 export interface User {
@@ -68,20 +69,20 @@ export interface User {
 export interface LeaderboardEntry {
   user_id: number;
   username: string;
-  balance: number;
-  portfolio_value: number;
-  total_equity: number;
-  realized_pnl: number;
-  unrealized_pnl: number;
+  balance_cents: number;
+  portfolio_value_cents: number;
+  total_equity_cents: number;
+  realized_pnl_cents: number;
+  unrealized_pnl_cents: number;
 }
 
 export interface Candlestick {
   symbol: string;
   timestamp: string;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
+  open_cents: number;
+  high_cents: number;
+  low_cents: number;
+  close_cents: number;
   volume: number;
 }
 
@@ -158,11 +159,11 @@ export const useTradingStore = create<TradingState>((set) => ({
     set((state) => (selectedSymbol === state.selectedSymbol ? {} : { selectedSymbol, ...emptyMarket })),
 
   updateTicker: (ticker) => set((state) => {
-    const before = state.tickers[ticker.symbol]?.last_price;
+    const before = state.tickers[ticker.symbol]?.last_price_cents;
     let tick: 'up' | 'down' | 'flat' = 'flat';
-    if (before != null && ticker.last_price != null) {
-      if (ticker.last_price > before) tick = 'up';
-      else if (ticker.last_price < before) tick = 'down';
+    if (before != null && ticker.last_price_cents != null) {
+      if (ticker.last_price_cents > before) tick = 'up';
+      else if (ticker.last_price_cents < before) tick = 'down';
     }
     return {
       tickers: { ...state.tickers, [ticker.symbol]: ticker },

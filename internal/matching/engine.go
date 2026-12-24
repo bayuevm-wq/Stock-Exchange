@@ -48,10 +48,10 @@ type CancelOrderCmd struct {
 }
 
 type ModifyOrderCmd struct {
-	OrderID     string
-	NewPrice    float64
-	NewQuantity float64
-	Res         chan error
+	OrderID       string
+	NewPriceCents int64
+	NewQuantity   int64
+	Res           chan error
 }
 
 type countOrdersCmd struct {
@@ -64,7 +64,7 @@ type Engine struct {
 	stopOrders []*model.Order
 	inChan     chan interface{}
 	eventChan  chan<- *EngineEvent
-	lastPrice  float64
+	lastPrice  int64
 	active     bool
 	wg         sync.WaitGroup
 
@@ -127,7 +127,7 @@ func (e *Engine) run() {
 		case *CancelOrderCmd:
 			c.Res <- e.handleCancelOrder(c.OrderID)
 		case *ModifyOrderCmd:
-			c.Res <- e.handleModifyOrder(c.OrderID, c.NewPrice, c.NewQuantity)
+			c.Res <- e.handleModifyOrder(c.OrderID, c.NewPriceCents, c.NewQuantity)
 		case *countOrdersCmd:
 			c.res <- e.OrderBook.OrdersByUser()
 		}
@@ -137,7 +137,7 @@ func (e *Engine) run() {
 func (e *Engine) handlePlaceOrder(order *model.Order) error {
 	// If it's a Stop order, keep it in the stopOrders queue
 	if order.Type == model.OrderTypeStop {
-		if order.StopPrice <= 0 {
+		if order.StopPriceCents <= 0 {
 			return errors.New("stop price must be positive for stop orders")
 		}
 		e.stopOrders = append(e.stopOrders, order)
@@ -193,7 +193,7 @@ func (e *Engine) publishFills(fills []fill) {
 	for i := range fills {
 		f := &fills[i]
 		e.snapMu.Lock()
-		e.lastPrice = f.trade.Price
+		e.lastPrice = f.trade.PriceCents
 		e.snapMu.Unlock()
 		trade := f.trade
 		e.publishEvent(EventTrade, &trade)
@@ -229,14 +229,14 @@ func (e *Engine) handleCancelOrder(orderID string) bool {
 	return success
 }
 
-func (e *Engine) handleModifyOrder(orderID string, newPrice, newQuantity float64) error {
+func (e *Engine) handleModifyOrder(orderID string, newPriceCents, newQuantity int64) error {
 	// Cancel and replace
 	order, ok := e.OrderBook.GetOrder(orderID)
 	if !ok {
 		return book.ErrOrderNotFound
 	}
 
-	_, err := e.OrderBook.ModifyOrder(orderID, newPrice, newQuantity)
+	_, err := e.OrderBook.ModifyOrder(orderID, newPriceCents, newQuantity)
 	fills := e.takeFills()
 	if err != nil {
 		return err
@@ -269,11 +269,11 @@ func (e *Engine) checkStopOrders() {
 	for _, order := range e.stopOrders {
 		isTriggered := false
 		if order.Side == model.SideBuy {
-			if e.lastPrice >= order.StopPrice {
+			if e.lastPrice >= order.StopPriceCents {
 				isTriggered = true
 			}
 		} else {
-			if e.lastPrice <= order.StopPrice {
+			if e.lastPrice <= order.StopPriceCents {
 				isTriggered = true
 			}
 		}
@@ -289,7 +289,7 @@ func (e *Engine) checkStopOrders() {
 
 	for _, order := range triggered {
 		// Convert to limit or market order
-		if order.Price > 0 {
+		if order.PriceCents > 0 {
 			order.Type = model.OrderTypeLimit
 		} else {
 			order.Type = model.OrderTypeMarket
@@ -311,23 +311,23 @@ func (e *Engine) updateCandle(trade *model.Trade) {
 		}
 		// Start new 1-minute candle
 		e.currCandle = &model.Candlestick{
-			Symbol:    e.Symbol,
-			Timestamp: minute,
-			Open:      trade.Price,
-			High:      trade.Price,
-			Low:       trade.Price,
-			Close:     trade.Price,
-			Volume:    trade.Quantity,
+			Symbol:     e.Symbol,
+			Timestamp:  minute,
+			OpenCents:  trade.PriceCents,
+			HighCents:  trade.PriceCents,
+			LowCents:   trade.PriceCents,
+			CloseCents: trade.PriceCents,
+			Volume:     trade.Quantity,
 		}
 	} else {
 		// Update existing candle
-		if trade.Price > e.currCandle.High {
-			e.currCandle.High = trade.Price
+		if trade.PriceCents > e.currCandle.HighCents {
+			e.currCandle.HighCents = trade.PriceCents
 		}
-		if trade.Price < e.currCandle.Low {
-			e.currCandle.Low = trade.Price
+		if trade.PriceCents < e.currCandle.LowCents {
+			e.currCandle.LowCents = trade.PriceCents
 		}
-		e.currCandle.Close = trade.Price
+		e.currCandle.CloseCents = trade.PriceCents
 		e.currCandle.Volume += trade.Quantity
 	}
 
@@ -449,7 +449,7 @@ func (ec *EngineCoordinator) CancelOrder(symbol, orderID string) (bool, error) {
 	}
 }
 
-func (ec *EngineCoordinator) ModifyOrder(symbol, orderID string, newPrice, newQuantity float64) error {
+func (ec *EngineCoordinator) ModifyOrder(symbol, orderID string, newPriceCents, newQuantity int64) error {
 	ec.mu.RLock()
 	eng, exists := ec.engines[symbol]
 	ec.mu.RUnlock()
@@ -460,10 +460,10 @@ func (ec *EngineCoordinator) ModifyOrder(symbol, orderID string, newPrice, newQu
 
 	res := make(chan error, 1)
 	cmd := &ModifyOrderCmd{
-		OrderID:     orderID,
-		NewPrice:    newPrice,
-		NewQuantity: newQuantity,
-		Res:         res,
+		OrderID:       orderID,
+		NewPriceCents: newPriceCents,
+		NewQuantity:   newQuantity,
+		Res:           res,
 	}
 
 	select {
@@ -518,7 +518,7 @@ func (ec *EngineCoordinator) GetSnapshot(symbol string, depth int) (*model.Order
 }
 
 // LastTradePrice mengembalikan 0 bila belum pernah ada transaksi.
-func (ec *EngineCoordinator) LastTradePrice(symbol string) float64 {
+func (ec *EngineCoordinator) LastTradePrice(symbol string) int64 {
 	ec.mu.RLock()
 	eng, exists := ec.engines[symbol]
 	ec.mu.RUnlock()

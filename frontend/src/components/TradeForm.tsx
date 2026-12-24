@@ -2,7 +2,8 @@ import { useState, useEffect } from 'react';
 import type { FormEvent } from 'react';
 import { UNREACHABLE, request } from '../lib/api';
 import { refreshAccount } from '../lib/data';
-import { NO_DATA, money } from '../lib/format';
+import { NO_DATA } from '../lib/format';
+import { centsToInput, money, parseCents, parseShares, sharesAffordable, sharesOwned } from '../lib/money';
 import { useTradingStore } from '../store/useTradingStore';
 import { ArrowRightLeft, ShieldAlert, CheckCircle } from 'lucide-react';
 
@@ -23,16 +24,16 @@ export function TradeForm() {
 
   // Data yang belum ada bernilai null, bukan nol.
   const positionQty = positions && (positions.find(p => p.symbol === selectedSymbol)?.quantity ?? 0);
-  const bestOpposite = (side === 'BUY' ? orderBook?.asks : orderBook?.bids)?.[0]?.price;
+  const bestOpposite = (side === 'BUY' ? orderBook?.asks : orderBook?.bids)?.[0]?.price_cents;
   // Harga untuk memperkirakan biaya: isian pengguna, atau harga terbaik untuk MARKET.
-  const referencePrice = type === 'MARKET' ? bestOpposite ?? null : parseFloat(price) || null;
+  const referencePrice = type === 'MARKET' ? bestOpposite ?? null : parseCents(price) || null;
 
   // Event listener to prefill trade price from OrderBook click
   useEffect(() => {
     const handlePrefill = (e: Event) => {
       const customEvent = e as CustomEvent;
-      if (customEvent.detail && typeof customEvent.detail.price === 'number') {
-        const value = customEvent.detail.price.toFixed(2);
+      if (customEvent.detail && typeof customEvent.detail.price_cents === 'number') {
+        const value = centsToInput(customEvent.detail.price_cents);
         const symbol = useTradingStore.getState().selectedSymbol;
         setPrices(p => ({ symbol, price: value, stop: p.symbol === symbol ? p.stop : '' }));
       }
@@ -46,11 +47,11 @@ export function TradeForm() {
     if (side === 'BUY') {
       // Size = (Balance * %) / Price
       if (balance && referencePrice) {
-        setQuantity(((balance * (percent / 100)) / referencePrice).toFixed(1));
+        setQuantity(String(sharesAffordable(balance, percent, referencePrice)));
       }
     } else if (positionQty) {
       // Size = Position * %
-      setQuantity((positionQty * (percent / 100)).toFixed(1));
+      setQuantity(String(sharesOwned(positionQty, percent)));
     }
   };
 
@@ -60,22 +61,22 @@ export function TradeForm() {
     setSuccess('');
     setLoading(true);
 
-    const orderPrice = type === 'MARKET' ? 0 : parseFloat(price);
-    const orderQty = parseFloat(quantity);
-    const orderStop = type === 'STOP' ? parseFloat(stopPrice) : 0;
+    const orderPrice = type === 'MARKET' ? 0 : parseCents(price);
+    const orderQty = parseShares(quantity);
+    const orderStop = type === 'STOP' ? parseCents(stopPrice) : 0;
 
-    if (isNaN(orderQty) || orderQty <= 0) {
-      setError('Invalid quantity. Enter a positive number.');
+    if (orderQty === null) {
+      setError('Invalid quantity. Enter a whole number of shares.');
       setLoading(false);
       return;
     }
-    if (type !== 'MARKET' && (isNaN(orderPrice) || orderPrice <= 0)) {
-      setError('Invalid price. Enter a positive price.');
+    if (orderPrice === null || (type !== 'MARKET' && orderPrice === 0)) {
+      setError('Invalid price. Use at most two decimals.');
       setLoading(false);
       return;
     }
-    if (type === 'STOP' && (isNaN(orderStop) || orderStop <= 0)) {
-      setError('Invalid stop price. Enter a positive price.');
+    if (orderStop === null || (type === 'STOP' && orderStop === 0)) {
+      setError('Invalid stop price. Use at most two decimals.');
       setLoading(false);
       return;
     }
@@ -89,7 +90,7 @@ export function TradeForm() {
         return;
       }
     } else if (positionQty !== null && positionQty < orderQty) {
-      setError(`Insufficient position quantity. You own ${positionQty.toFixed(1)} shares, but want to sell ${orderQty.toFixed(1)}.`);
+      setError(`Insufficient position quantity. You own ${positionQty} shares, but want to sell ${orderQty}.`);
       setLoading(false);
       return;
     }
@@ -101,9 +102,9 @@ export function TradeForm() {
         symbol: selectedSymbol,
         side: side,
         type: type,
-        price: orderPrice,
+        price_cents: orderPrice,
         quantity: orderQty,
-        stop_price: orderStop
+        stop_price_cents: orderStop
       })
     });
     const data = await response?.json().catch(() => null);
@@ -120,7 +121,7 @@ export function TradeForm() {
     setQuantity('10');
   };
 
-  const estimatedTotal = referencePrice === null || !parseFloat(quantity) ? null : referencePrice * parseFloat(quantity);
+  const estimatedTotal = referencePrice === null || parseShares(quantity) === null ? null : referencePrice * parseShares(quantity)!;
 
   return (
     <div className="flex flex-col bg-trading-panelBg border border-trading-border rounded-xl p-4 text-white">
@@ -230,7 +231,8 @@ export function TradeForm() {
           <div className="relative">
             <input
               type="number"
-              step="0.1"
+              step="1"
+              min="1"
               value={quantity}
               onChange={(e) => setQuantity(e.target.value)}
               className="w-full pl-4 pr-16 py-2.5 bg-trading-darkBg border border-trading-border rounded-lg text-sm focus:outline-none focus:border-trading-green font-mono text-white"
@@ -267,7 +269,7 @@ export function TradeForm() {
           <div className="flex justify-between text-gray-500">
             <span>Owned {selectedSymbol}:</span>
             <span className="font-semibold text-white font-mono">
-              {positionQty === null ? NO_DATA : `${positionQty.toFixed(1)} Shares`}
+              {positionQty === null ? NO_DATA : `${positionQty} Shares`}
             </span>
           </div>
           {type !== 'MARKET' && (

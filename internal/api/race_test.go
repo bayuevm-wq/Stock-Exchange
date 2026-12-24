@@ -52,7 +52,7 @@ func TestReadAPIWhileEngineRuns(t *testing.T) {
 			default:
 			}
 			coord.PlaceOrder(&model.Order{ID: fmt.Sprintf("M-%d", i), UserID: 1, Symbol: "AAPL",
-				Side: model.SideSell, Type: model.OrderTypeLimit, Price: 10, Quantity: 1})
+				Side: model.SideSell, Type: model.OrderTypeLimit, PriceCents: 1000, Quantity: 1})
 			time.Sleep(time.Millisecond)
 		}
 	}()
@@ -94,7 +94,7 @@ func TestReadAPIWhileEngineRuns(t *testing.T) {
 
 	for range 50 {
 		rec := call(h.HandlePlaceOrder, http.MethodPost,
-			`{"symbol":"AAPL","side":"BUY","type":"LIMIT","price":10,"quantity":3}`, user)
+			`{"symbol":"AAPL","side":"BUY","type":"LIMIT","price_cents":1000,"quantity":3}`, user)
 		if rec.Code != http.StatusAccepted {
 			t.Errorf("order ditolak: %d %s", rec.Code, rec.Body)
 		}

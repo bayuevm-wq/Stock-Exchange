@@ -16,7 +16,7 @@ func TestEngine_LimitAndStopOrders(t *testing.T) {
 	defer engine.Stop()
 
 	// Place sell limit orders
-	o1 := &model.Order{ID: "S1", UserID: 1, Symbol: "AAPL", Side: model.SideSell, Type: model.OrderTypeLimit, Price: 150.0, Quantity: 10}
+	o1 := &model.Order{ID: "S1", UserID: 1, Symbol: "AAPL", Side: model.SideSell, Type: model.OrderTypeLimit, PriceCents: 15000, Quantity: 10}
 	res1 := make(chan error, 1)
 	engine.inChan <- &PlaceOrderCmd{Order: o1, Res: res1}
 	if err := <-res1; err != nil {
@@ -24,7 +24,7 @@ func TestEngine_LimitAndStopOrders(t *testing.T) {
 	}
 
 	// Place a buy stop order at 150.0 (triggered when last price reaches >= 150.0)
-	stopOrder := &model.Order{ID: "STOP1", UserID: 2, Symbol: "AAPL", Side: model.SideBuy, Type: model.OrderTypeStop, StopPrice: 150.0, Price: 150.0, Quantity: 5}
+	stopOrder := &model.Order{ID: "STOP1", UserID: 2, Symbol: "AAPL", Side: model.SideBuy, Type: model.OrderTypeStop, StopPriceCents: 15000, PriceCents: 15000, Quantity: 5}
 	resStop := make(chan error, 1)
 	engine.inChan <- &PlaceOrderCmd{Order: stopOrder, Res: resStop}
 	if err := <-resStop; err != nil {
@@ -37,7 +37,7 @@ func TestEngine_LimitAndStopOrders(t *testing.T) {
 	}
 
 	// Place a buy limit order at 150.0 for 5 shares to execute a trade and trigger the stop order
-	o2 := &model.Order{ID: "B1", UserID: 3, Symbol: "AAPL", Side: model.SideBuy, Type: model.OrderTypeLimit, Price: 150.0, Quantity: 5}
+	o2 := &model.Order{ID: "B1", UserID: 3, Symbol: "AAPL", Side: model.SideBuy, Type: model.OrderTypeLimit, PriceCents: 15000, Quantity: 5}
 	res2 := make(chan error, 1)
 	engine.inChan <- &PlaceOrderCmd{Order: o2, Res: res2}
 	if err := <-res2; err != nil {
@@ -87,7 +87,7 @@ func TestEngine_LimitAndStopOrders(t *testing.T) {
 
 	// Check final book is empty at 150.0
 	snap := engine.GetLatestSnapshot()
-	if len(snap.Asks) > 0 && snap.Asks[0].Price == 150.0 {
+	if len(snap.Asks) > 0 && snap.Asks[0].PriceCents == 15000 {
 		t.Errorf("Expected book at 150.0 to be cleared, got ask: %+v", snap.Asks[0])
 	}
 }
@@ -115,13 +115,13 @@ func BenchmarkEngine_MatchingThroughput(b *testing.B) {
 			resBuy := make(chan error, 1)
 			engine.inChan <- &PlaceOrderCmd{
 				Order: &model.Order{
-					ID:       fmt.Sprintf("B-%d", id),
-					UserID:   int64(id),
-					Symbol:   "AAPL",
-					Side:     model.SideBuy,
-					Type:     model.OrderTypeLimit,
-					Price:    100.0,
-					Quantity: 1.0,
+					ID:         fmt.Sprintf("B-%d", id),
+					UserID:     int64(id),
+					Symbol:     "AAPL",
+					Side:       model.SideBuy,
+					Type:       model.OrderTypeLimit,
+					PriceCents: 10000,
+					Quantity:   1,
 				},
 				Res: resBuy,
 			}
@@ -133,13 +133,13 @@ func BenchmarkEngine_MatchingThroughput(b *testing.B) {
 			resSell := make(chan error, 1)
 			engine.inChan <- &PlaceOrderCmd{
 				Order: &model.Order{
-					ID:       fmt.Sprintf("S-%d", id),
-					UserID:   int64(id),
-					Symbol:   "AAPL",
-					Side:     model.SideSell,
-					Type:     model.OrderTypeLimit,
-					Price:    100.0,
-					Quantity: 1.0,
+					ID:         fmt.Sprintf("S-%d", id),
+					UserID:     int64(id),
+					Symbol:     "AAPL",
+					Side:       model.SideSell,
+					Type:       model.OrderTypeLimit,
+					PriceCents: 10000,
+					Quantity:   1,
 				},
 				Res: resSell,
 			}

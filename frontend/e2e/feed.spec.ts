@@ -12,7 +12,7 @@ async function fakeFeed(page: Page) {
 }
 
 function book(symbol: string, mid: number) {
-  const level = (price: number) => ({ price, quantity: 1, orders_count: 1 });
+  const level = (dollars: number) => ({ price_cents: dollars * 100, quantity: 1, orders_count: 1 });
   return JSON.stringify({
     topic: `market.orderbook:${symbol}`,
     data: {
@@ -68,13 +68,13 @@ test('logout tidak menyambung ulang WebSocket', async ({ page, backend }) => {
 test('banyak pesan user.orders digabung dan keadaan terakhir dimuat', async ({ page, backend }) => {
   void backend;
   const feed = await fakeFeed(page);
-  let balance = 1111;
+  let balance = 111100;
   let requests = 0;
   await page.route('**/api/portfolio', async route => {
     requests++;
     const current = balance;
     await new Promise(r => setTimeout(r, 400)); // balasan lambat
-    await route.fulfill({ json: { balance: current, positions: [], total_equity: current, realized_pnl: 0, unrealized_pnl: 0 } });
+    await route.fulfill({ json: { balance_cents: current, positions: [], total_equity_cents: current, realized_pnl_cents: 0, unrealized_pnl_cents: 0 } });
   });
   await registerAndLogin(page);
   await expect(page.getByText('$1,111.00').first()).toBeVisible();
@@ -84,7 +84,7 @@ test('banyak pesan user.orders digabung dan keadaan terakhir dimuat', async ({ p
   const notify = () => feed.sockets.at(-1)!.send(JSON.stringify({ topic: 'user.orders', data: {} }));
   for (let i = 0; i < 50; i++) notify();
   await page.waitForTimeout(500); // muat ulang pertama sedang berjalan
-  balance = 2222;
+  balance = 222200;
   for (let i = 0; i < 50; i++) notify();
 
   // Jauh lebih cepat daripada muat ulang berkala 5 detik.
@@ -96,7 +96,7 @@ test('daftar transaksi panjang menggulir di dalam panelnya', async ({ page, back
   void backend;
   await fakeFeed(page);
   const trades = Array.from({ length: 100 }, (_, i) => ({
-    id: `T${i}`, symbol: 'AAPL', price: 100, quantity: 1, executed_at: new Date(Date.now() - i).toISOString(),
+    id: `T${i}`, symbol: 'AAPL', price_cents: 10000, quantity: 1, executed_at: new Date(Date.now() - i).toISOString(),
     buyer_order_id: `B${i}`, seller_order_id: `S${i}`,
   }));
   await page.route('**/api/market/trades/AAPL', route => route.fulfill({ json: trades }));

@@ -5,12 +5,12 @@ import (
 )
 
 type Limit struct {
-	Price         float64
-	TotalQuantity float64
+	Price         int64
+	TotalQuantity int64
 	Orders        *list.List // List of *model.Order
 }
 
-func NewLimit(price float64) *Limit {
+func NewLimit(price int64) *Limit {
 	return &Limit{
 		Price:         price,
 		TotalQuantity: 0,
@@ -19,7 +19,7 @@ func NewLimit(price float64) *Limit {
 }
 
 type AVLNode struct {
-	Price       float64
+	Price       int64
 	Limit       *Limit
 	Height      int
 	Left, Right *AVLNode
@@ -88,11 +88,11 @@ func (t *AVLTree) rotateLeft(x *AVLNode) *AVLNode {
 	return y
 }
 
-func (t *AVLTree) Insert(price float64, limit *Limit) {
+func (t *AVLTree) Insert(price int64, limit *Limit) {
 	t.Root = t.insert(t.Root, price, limit)
 }
 
-func (t *AVLTree) insert(node *AVLNode, price float64, limit *Limit) *AVLNode {
+func (t *AVLTree) insert(node *AVLNode, price int64, limit *Limit) *AVLNode {
 	if node == nil {
 		return &AVLNode{Price: price, Limit: limit, Height: 1}
 	}
@@ -135,11 +135,11 @@ func (t *AVLTree) insert(node *AVLNode, price float64, limit *Limit) *AVLNode {
 	return node
 }
 
-func (t *AVLTree) Remove(price float64) {
+func (t *AVLTree) Remove(price int64) {
 	t.Root = t.remove(t.Root, price)
 }
 
-func (t *AVLTree) remove(node *AVLNode, price float64) *AVLNode {
+func (t *AVLTree) remove(node *AVLNode, price int64) *AVLNode {
 	if node == nil {
 		return nil
 	}
@@ -206,7 +206,7 @@ func (t *AVLTree) remove(node *AVLNode, price float64) *AVLNode {
 	return node
 }
 
-func (t *AVLTree) Search(price float64) *Limit {
+func (t *AVLTree) Search(price int64) *Limit {
 	n := t.search(t.Root, price)
 	if n == nil {
 		return nil
@@ -214,7 +214,7 @@ func (t *AVLTree) Search(price float64) *Limit {
 	return n.Limit
 }
 
-func (t *AVLTree) search(node *AVLNode, price float64) *AVLNode {
+func (t *AVLTree) search(node *AVLNode, price int64) *AVLNode {
 	if node == nil || node.Price == price {
 		return node
 	}

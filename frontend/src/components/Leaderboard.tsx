@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { getJSON } from '../lib/api';
 import type { LeaderboardEntry } from '../store/useTradingStore';
 import { NO_DATA } from '../lib/format';
+import { money } from '../lib/money';
 import { useTradingStore } from '../store/useTradingStore';
 import { Trophy, RefreshCw, Star } from 'lucide-react';
 
@@ -96,16 +97,16 @@ export function Leaderboard() {
                       )}
                     </td>
                     <td className="text-white font-bold">
-                      ${entry.total_equity.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      {money(entry.total_equity_cents)}
                     </td>
                     <td className="text-gray-400">
-                      ${entry.balance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      {money(entry.balance_cents)}
                     </td>
-                    <td className={entry.realized_pnl >= 0 ? 'text-trading-green' : 'text-trading-red'}>
-                      ${entry.realized_pnl.toFixed(2)}
+                    <td className={entry.realized_pnl_cents >= 0 ? 'text-trading-green' : 'text-trading-red'}>
+                      {money(entry.realized_pnl_cents)}
                     </td>
-                    <td className={`text-right pr-4 ${entry.unrealized_pnl >= 0 ? 'text-trading-green' : 'text-trading-red'}`}>
-                      ${entry.unrealized_pnl.toFixed(2)}
+                    <td className={`text-right pr-4 ${entry.unrealized_pnl_cents >= 0 ? 'text-trading-green' : 'text-trading-red'}`}>
+                      {money(entry.unrealized_pnl_cents)}
                     </td>
                   </tr>
                 );

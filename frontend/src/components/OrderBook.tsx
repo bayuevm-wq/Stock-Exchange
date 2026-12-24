@@ -1,6 +1,7 @@
 import { useTradingStore } from '../store/useTradingStore';
 import type { PriceLevel } from '../store/useTradingStore';
-import { NO_DATA, money } from '../lib/format';
+import { NO_DATA } from '../lib/format';
+import { money } from '../lib/money';
 
 // Jumlah kumulatif dihitung dari harga terbaik ke luar.
 function withTotals(levels: PriceLevel[]) {
@@ -19,8 +20,8 @@ export function OrderBook() {
 
   // Server mengirim bid dari tertinggi dan ask dari terendah: elemen pertama
   // keduanya adalah yang terbaik.
-  const bestBid = bids[0]?.price;
-  const bestAsk = asks[0]?.price;
+  const bestBid = bids[0]?.price_cents;
+  const bestAsk = asks[0]?.price_cents;
   const hasBoth = bestBid !== undefined && bestAsk !== undefined;
   const spread = hasBoth ? bestAsk - bestBid : null;
   const mid = hasBoth ? (bestBid + bestAsk) / 2 : null;
@@ -31,9 +32,9 @@ export function OrderBook() {
   const bidsWithTotal = withTotals(bids.slice(0, 8));
   const maxBidTotal = bidsWithTotal.at(-1)?.total || 1;
 
-  const handleLevelClick = (price: number) => {
+  const handleLevelClick = (priceCents: number) => {
     // Dispatch a custom event to pre-fill the price in TradeForm
-    const event = new CustomEvent('prefill-trade-price', { detail: { price } });
+    const event = new CustomEvent('prefill-trade-price', { detail: { price_cents: priceCents } });
     window.dispatchEvent(event);
   };
 
@@ -58,8 +59,8 @@ export function OrderBook() {
             const widthPct = (ask.total / maxAskTotal) * 100;
             return (
               <button
-                key={ask.price}
-                onClick={() => handleLevelClick(ask.price)}
+                key={ask.price_cents}
+                onClick={() => handleLevelClick(ask.price_cents)}
                 className="relative w-full grid grid-cols-3 text-right py-0.5 hover:bg-trading-border transition-colors group cursor-pointer"
               >
                 {/* Horizontal Depth Bar */}
@@ -68,10 +69,10 @@ export function OrderBook() {
                   style={{ width: `${widthPct}%` }}
                 ></div>
                 <span className="text-left text-trading-red font-semibold z-10 pl-1 group-hover:underline">
-                  ${ask.price.toFixed(2)}
+                  {money(ask.price_cents)}
                 </span>
-                <span className="text-gray-300 z-10">{ask.quantity.toFixed(1)}</span>
-                <span className="text-gray-500 z-10 pr-1">{ask.total.toFixed(1)}</span>
+                <span className="text-gray-300 z-10">{ask.quantity}</span>
+                <span className="text-gray-500 z-10 pr-1">{ask.total}</span>
               </button>
             );
           })}
@@ -104,8 +105,8 @@ export function OrderBook() {
             const widthPct = (bid.total / maxBidTotal) * 100;
             return (
               <button
-                key={bid.price}
-                onClick={() => handleLevelClick(bid.price)}
+                key={bid.price_cents}
+                onClick={() => handleLevelClick(bid.price_cents)}
                 className="relative w-full grid grid-cols-3 text-right py-0.5 hover:bg-trading-border transition-colors group cursor-pointer"
               >
                 {/* Horizontal Depth Bar */}
@@ -114,10 +115,10 @@ export function OrderBook() {
                   style={{ width: `${widthPct}%` }}
                 ></div>
                 <span className="text-left text-trading-green font-semibold z-10 pl-1 group-hover:underline">
-                  ${bid.price.toFixed(2)}
+                  {money(bid.price_cents)}
                 </span>
-                <span className="text-gray-300 z-10">{bid.quantity.toFixed(1)}</span>
-                <span className="text-gray-500 z-10 pr-1">{bid.total.toFixed(1)}</span>
+                <span className="text-gray-300 z-10">{bid.quantity}</span>
+                <span className="text-gray-500 z-10 pr-1">{bid.total}</span>
               </button>
             );
           })}
