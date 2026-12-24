@@ -8,16 +8,16 @@ export function OrderBook() {
   const asks = orderBook?.asks || generateMockLevels(selectedSymbol, 'asks');
 
   const bestBid = bids.length > 0 ? bids[0].price : 0.0;
-  const bestAsk = asks.length > 0 ? asks[asks.length - 1].price : 0.0;
+  const bestAsk = asks.length > 0 ? asks[0].price : 0.0;
   const spread = bestAsk > 0 && bestBid > 0 ? bestAsk - bestBid : 0.0;
   const spreadPct = bestAsk > 0 ? (spread / bestAsk) * 100 : 0.0;
 
   // Calculate cumulative totals for depth bars
   let askTotal = 0;
-  const asksWithTotal = [...asks].reverse().map(level => {
+  const asksWithTotal = asks.map(level => {
     askTotal += level.quantity;
     return { ...level, total: askTotal };
-  }).reverse(); // Keep the render order: highest ask on top, lowest ask at bottom
+  }).slice(0, 8).reverse(); // highest ask on top, lowest ask at bottom
 
   const maxAskTotal = askTotal || 1;
 
@@ -51,7 +51,7 @@ export function OrderBook() {
       {/* ASKS (Sellers) - Rendered top-down */}
       <div className="flex-1 overflow-hidden flex flex-col justify-end min-h-[150px] text-xs font-mono select-none">
         <div className="space-y-[1px]">
-          {asksWithTotal.slice(-8).map((ask, index) => {
+          {asksWithTotal.map((ask, index) => {
             const widthPct = (ask.total / maxAskTotal) * 100;
             return (
               <button
