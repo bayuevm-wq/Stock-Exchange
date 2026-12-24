@@ -394,7 +394,7 @@ func (h *APIHandler) HandleGetOrderBook(w http.ResponseWriter, r *http.Request) 
 
 	if depthStr != "" {
 		if d, err := strconv.Atoi(depthStr); err == nil {
-			depth = d
+			depth = min(max(d, 1), 20)
 		}
 	}
 
@@ -404,8 +404,13 @@ func (h *APIHandler) HandleGetOrderBook(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// Snapshot dipakai bersama: potong salinannya, bukan aslinya.
+	view := *snap
+	view.Bids = view.Bids[:min(depth, len(view.Bids))]
+	view.Asks = view.Asks[:min(depth, len(view.Asks))]
+
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(snap)
+	json.NewEncoder(w).Encode(view)
 }
 
 func (h *APIHandler) HandleGetTicker(w http.ResponseWriter, r *http.Request) {
