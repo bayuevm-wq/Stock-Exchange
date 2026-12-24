@@ -1,0 +1,10 @@
+.git
+.github
+.idea
+android
+frontend
+docs
+.env
+.env.*
+exchange
+exchange.exe
