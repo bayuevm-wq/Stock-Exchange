@@ -16,12 +16,12 @@ var (
 )
 
 type OrderBook struct {
-	Symbol     string
-	bids       *AVLTree
-	asks       *AVLTree
-	ordersMap  map[string]*list.Element // maps OrderID to list element
-	bidsMap    map[float64]*Limit       // fast lookup for price level to Limit
-	asksMap    map[float64]*Limit       // fast lookup for price level to Limit
+	Symbol    string
+	bids      *AVLTree
+	asks      *AVLTree
+	ordersMap map[string]*list.Element // maps OrderID to list element
+	bidsMap   map[float64]*Limit       // fast lookup for price level to Limit
+	asksMap   map[float64]*Limit       // fast lookup for price level to Limit
 }
 
 func NewOrderBook(symbol string) *OrderBook {

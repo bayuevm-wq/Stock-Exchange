@@ -19,14 +19,14 @@ type Simulator struct {
 	running     bool
 	wg          sync.WaitGroup
 	stopChan    chan struct{}
-	
+
 	// Pre-registered bot users
 	botUsers []*model.User
-	
+
 	// Order tracking for cancellations
-	botOrders   map[int64][]string // UserID -> OrderIDs
-	orderMu     sync.Mutex
-	orderIDGen  int64
+	botOrders  map[int64][]string // UserID -> OrderIDs
+	orderMu    sync.Mutex
+	orderIDGen int64
 }
 
 func NewSimulator(coord *matching.EngineCoordinator, pm *risk.PortfolioManager, symbols []string) *Simulator {
@@ -150,7 +150,7 @@ func (s *Simulator) clearBotOrders(userID int64, symbol string) {
 
 func (s *Simulator) runMarketMakerBot(symbol string) {
 	defer s.wg.Done()
-	
+
 	// MM Bot runs as user index 0 and 1
 	bot1 := s.botUsers[0]
 	bot2 := s.botUsers[1]
@@ -222,7 +222,7 @@ func (s *Simulator) runMarketMakerBot(symbol string) {
 func (s *Simulator) runNoiseTraderBot(symbol string) {
 	defer s.wg.Done()
 
-	bot := s.botUsers[2] // Noise Bot
+	bot := s.botUsers[2]                             // Noise Bot
 	ticker := time.NewTicker(300 * time.Millisecond) // high frequency random execution
 	defer ticker.Stop()
 
@@ -313,7 +313,7 @@ func (s *Simulator) runTrendFollowerBot(symbol string) {
 func (s *Simulator) runShockGenerator() {
 	defer s.wg.Done()
 
-	bot := s.botUsers[4] // Shock Generator bot
+	bot := s.botUsers[4]                       // Shock Generator bot
 	ticker := time.NewTicker(15 * time.Second) // Check for shocks periodically
 	defer ticker.Stop()
 
@@ -345,7 +345,7 @@ func (s *Simulator) runShockGenerator() {
 
 				qty := 500.0 + rand.Float64()*1500.0
 				orderID := fmt.Sprintf("SIM-SHOCK-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol)
-				
+
 				s.coordinator.PlaceOrder(&model.Order{
 					ID:        orderID,
 					UserID:    bot.ID,

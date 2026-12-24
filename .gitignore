@@ -1,0 +1,29 @@
+# Binary Go
+/exchange
+/exchange.exe
+*.test
+*.out
+
+# Rahasia
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+local.properties
+
+# Frontend
+node_modules/
+dist/
+
+# Android
+android/.gradle/
+android/**/build/
+*.apk
+*.aab
+
+# IDE dan sistem
+.idea/
+*.iml
+.DS_Store
+Thumbs.db

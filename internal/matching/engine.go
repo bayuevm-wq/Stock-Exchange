@@ -427,7 +427,7 @@ func (ec *EngineCoordinator) GetSnapshot(symbol string, depth int) (*model.Order
 	// or we can store the latest snapshot in the Engine and read it with a mutex or atomically.
 	// Let's modify `Engine` to keep a mutex-protected `latestSnapshot` that is updated inside the loop, and read outside.
 	// This is an extremely elegant design!
-	
+
 	// Wait, we can implement that by modifying `Engine` to have a `latestSnapshot *model.OrderBookSnapshot` and a mutex.
 	// Let's do that! Let's check how we can add this. We can write a custom getter/setter in the engine.
 	return eng.GetLatestSnapshot(), nil
