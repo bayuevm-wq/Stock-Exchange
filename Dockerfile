@@ -14,7 +14,7 @@ RUN go mod download
 COPY . .
 
 # Build the binary
-RUN CGO_ENABLED=0 GOOS=linux go build -o exchange ./cmd/exchange/main.go
+RUN CGO_ENABLED=0 GOOS=linux go build -o exchange ./cmd/exchange
 
 # Production stage
 FROM alpine:3.19
