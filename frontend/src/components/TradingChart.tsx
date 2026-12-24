@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { createChart, ColorType, ISeriesApi } from 'lightweight-charts';
+import { CandlestickSeries, HistogramSeries, LineSeries, createChart, ColorType, ISeriesApi } from 'lightweight-charts';
 import { useTradingStore } from '../store/useTradingStore';
 import { Maximize2, RefreshCw, BarChart2, Activity } from 'lucide-react';
 
@@ -76,7 +76,7 @@ export function TradingChart() {
     chartRef.current = chart;
 
     // Add Candlestick series
-    const candlestickSeries = (chart as any).addCandlestickSeries({
+    const candlestickSeries = chart.addSeries(CandlestickSeries, {
       upColor: '#00c076',
       downColor: '#ff3b30',
       borderVisible: false,
@@ -86,14 +86,13 @@ export function TradingChart() {
     candleSeriesRef.current = candlestickSeries;
 
     // Add Volume histogram series
-    const volumeSeries = (chart as any).addHistogramSeries({
+    const volumeSeries = chart.addSeries(HistogramSeries, {
       color: '#26a69a',
       priceFormat: {
         type: 'volume',
       },
       priceScaleId: '', // Overlay over chart
     });
-    volumeSeries.current = volumeSeries; // wait, the ref name is volumeSeriesRef. Let's fix that.
     volumeSeriesRef.current = volumeSeries;
 
     // Overlay volume price scale
@@ -105,9 +104,9 @@ export function TradingChart() {
     });
 
     // Add Moving Average line series
-    const maSeries = (chart as any).addLineSeries({
+    const maSeries = chart.addSeries(LineSeries, {
       color: '#f2994a',
-      lineWidth: 1.5,
+      lineWidth: 2,
       priceLineVisible: false,
     });
     maSeriesRef.current = maSeries;
