@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { percent, volume } from './lib/format';
+import { percent, roundPercent, volume } from './lib/format';
 import { money } from './lib/money';
 import { useTradingStore } from './store/useTradingStore';
 import { useWebSocket } from './hooks/useWebSocket';
@@ -47,7 +47,7 @@ export default function App() {
   // Get active ticker stats
   const activeTicker = tickers[selectedSymbol];
   const change = activeTicker?.percent_change;
-  const isPositive = change != null && change >= 0;
+  const isPositive = change != null && roundPercent(change) >= 0;
   const changeColor = change == null ? 'text-gray-500' : isPositive ? 'text-trading-green' : 'text-trading-red';
 
   const tick = priceTicks[selectedSymbol] || 'flat';

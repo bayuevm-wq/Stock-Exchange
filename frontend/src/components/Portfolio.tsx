@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { request } from '../lib/api';
 import { refreshAccount } from '../lib/data';
 import { NO_DATA } from '../lib/format';
-import { centsToInput, money } from '../lib/money';
+import { money } from '../lib/money';
 import { useTradingStore } from '../store/useTradingStore';
 import { ShieldAlert, TrendingUp, TrendingDown, Trash2, Clock, CheckSquare } from 'lucide-react';
 
@@ -43,11 +43,11 @@ export function Portfolio() {
   return (
     <div className="flex flex-col bg-trading-panelBg border border-trading-border rounded-xl p-6 text-white space-y-6">
       {/* Portfolio Header Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         {/* Net Equity */}
         <div className="bg-trading-darkBg border border-trading-border rounded-xl p-4">
           <div className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider mb-1.5">Net Asset Value (Equity)</div>
-          <div className="text-2xl font-bold font-mono text-white">
+          <div className="text-xl font-bold font-mono whitespace-nowrap text-white">
             {money(totalEquity)}
           </div>
         </div>
@@ -55,7 +55,7 @@ export function Portfolio() {
         {/* Available cash */}
         <div className="bg-trading-darkBg border border-trading-border rounded-xl p-4">
           <div className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider mb-1.5">Available Cash</div>
-          <div className="text-2xl font-bold font-mono text-white">
+          <div className="text-xl font-bold font-mono whitespace-nowrap text-white">
             {money(balance)}
           </div>
         </div>
@@ -63,16 +63,16 @@ export function Portfolio() {
         {/* Unrealized PnL */}
         <div className="bg-trading-darkBg border border-trading-border rounded-xl p-4">
           <div className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider mb-1.5">Unrealized P&L</div>
-          <div className={`text-2xl font-bold font-mono flex items-center ${signColor(totalUnrealizedPnL)}`}>
+          <div className={`text-xl font-bold font-mono whitespace-nowrap flex items-center ${signColor(totalUnrealizedPnL)}`}>
             {totalUnrealizedPnL !== null && (isPositive ? <TrendingUp size={20} className="mr-1.5" /> : <TrendingDown size={20} className="mr-1.5" />)}
-            {money(totalUnrealizedPnL === null ? null : Math.abs(totalUnrealizedPnL))}
+            {money(totalUnrealizedPnL)}
           </div>
         </div>
 
         {/* Realized PnL */}
         <div className="bg-trading-darkBg border border-trading-border rounded-xl p-4">
           <div className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider mb-1.5">Realized P&L</div>
-          <div className={`text-2xl font-bold font-mono ${signColor(totalRealizedPnL)}`}>
+          <div className={`text-xl font-bold font-mono whitespace-nowrap ${signColor(totalRealizedPnL)}`}>
             {money(totalRealizedPnL)}
           </div>
         </div>
@@ -146,10 +146,10 @@ export function Portfolio() {
                       <td>{money(avgPrice)}</td>
                       <td>{money(value)}</td>
                       <td className={posPositive ? 'text-trading-green' : 'text-trading-red'}>
-                        {posPositive ? '+' : ''}${centsToInput(pos.unrealized_pnl_cents)}
+                        {posPositive ? '+' : ''}{money(pos.unrealized_pnl_cents)}
                       </td>
                       <td className={pos.realized_pnl_cents >= 0 ? 'text-trading-green' : 'text-trading-red'}>
-                        ${centsToInput(pos.realized_pnl_cents)}
+                        {money(pos.realized_pnl_cents)}
                       </td>
                     </tr>
                   );

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useTradingStore } from '../store/useTradingStore';
-import { percent } from '../lib/format';
+import { percent, roundPercent } from '../lib/format';
 import { money } from '../lib/money';
 import { Search, Flame, TrendingUp, TrendingDown, Star } from 'lucide-react';
 
@@ -51,7 +51,7 @@ export function WatchList() {
             else if (tick === 'down') flashClass = 'bg-red-500 bg-opacity-20 transition-all duration-300';
 
             const change = ticker?.percent_change;
-            const isPositive = change != null && change >= 0;
+            const isPositive = change != null && roundPercent(change) >= 0;
             const changeColor = change == null ? 'text-gray-500' : isPositive ? 'text-trading-green' : 'text-trading-red';
 
             return (

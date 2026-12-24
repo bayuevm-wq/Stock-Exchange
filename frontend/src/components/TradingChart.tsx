@@ -4,6 +4,7 @@ import type { IChartApi, ISeriesApi, UTCTimestamp } from 'lightweight-charts';
 import { useTradingStore } from '../store/useTradingStore';
 import { BarChart2, Activity } from 'lucide-react';
 import { NO_DATA } from '../lib/format';
+import { chartDateTime, chartTick } from '../lib/time';
 
 export function TradingChart() {
   const { selectedSymbol, candles } = useTradingStore();
@@ -35,6 +36,10 @@ export function TradingChart() {
       timeScale: {
         borderColor: '#2a2e39',
         timeVisible: true,
+        tickMarkFormatter: (time: UTCTimestamp) => chartTick(time),
+      },
+      localization: {
+        timeFormatter: (time: UTCTimestamp) => chartDateTime(time),
       },
       autoSize: true,
     });

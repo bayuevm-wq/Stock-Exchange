@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { getJSON } from '../lib/api';
 import type { LeaderboardEntry } from '../store/useTradingStore';
 import { NO_DATA } from '../lib/format';
-import { centsToInput, money } from '../lib/money';
+import { money } from '../lib/money';
 import { useTradingStore } from '../store/useTradingStore';
 import { Trophy, RefreshCw, Star } from 'lucide-react';
 
@@ -103,10 +103,10 @@ export function Leaderboard() {
                       {money(entry.balance_cents)}
                     </td>
                     <td className={entry.realized_pnl_cents >= 0 ? 'text-trading-green' : 'text-trading-red'}>
-                      ${centsToInput(entry.realized_pnl_cents)}
+                      {money(entry.realized_pnl_cents)}
                     </td>
                     <td className={`text-right pr-4 ${entry.unrealized_pnl_cents >= 0 ? 'text-trading-green' : 'text-trading-red'}`}>
-                      ${centsToInput(entry.unrealized_pnl_cents)}
+                      {money(entry.unrealized_pnl_cents)}
                     </td>
                   </tr>
                 );
