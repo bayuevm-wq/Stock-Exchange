@@ -1,5 +1,6 @@
 import { tradeKey, useTradingStore } from '../store/useTradingStore';
 import { NO_DATA } from '../lib/format';
+import { money } from '../lib/money';
 
 export function RecentTrades() {
   const { recentTrades, selectedSymbol } = useTradingStore();
@@ -24,7 +25,7 @@ export function RecentTrades() {
           {recentTrades.map((trade, idx) => {
             // Determine price direction compared to previous trade (which is the next item in the array)
             const previous = recentTrades[idx + 1];
-            const color = !previous ? 'text-gray-300' : trade.price >= previous.price ? 'text-trading-green' : 'text-trading-red';
+            const color = !previous ? 'text-gray-300' : trade.price_cents >= previous.price_cents ? 'text-trading-green' : 'text-trading-red';
 
             return (
               <div
@@ -32,9 +33,9 @@ export function RecentTrades() {
                 className="grid grid-cols-3 text-right py-1 hover:bg-trading-darkBg transition-colors"
               >
                 <span className={`text-left font-semibold ${color}`}>
-                  ${trade.price.toFixed(2)}
+                  {money(trade.price_cents)}
                 </span>
-                <span className="text-gray-300">{trade.quantity.toFixed(1)}</span>
+                <span className="text-gray-300">{trade.quantity}</span>
                 <span className="text-gray-500">
                   {new Date(trade.executed_at).toLocaleTimeString([], { hour12: false })}
                 </span>

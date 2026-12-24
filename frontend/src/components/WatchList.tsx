@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useTradingStore } from '../store/useTradingStore';
-import { money, percent } from '../lib/format';
+import { percent } from '../lib/format';
+import { money } from '../lib/money';
 import { Search, Flame, TrendingUp, TrendingDown, Star } from 'lucide-react';
 
 export function WatchList() {
@@ -71,7 +72,7 @@ export function WatchList() {
 
                 <div className="text-right">
                   <div className="font-semibold text-sm font-mono">
-                    {money(ticker?.last_price)}
+                    {money(ticker?.last_price_cents)}
                   </div>
                   <div className={`text-xs flex items-center justify-end font-semibold mt-0.5 ${changeColor}`}>
                     {change != null && (isPositive ? (

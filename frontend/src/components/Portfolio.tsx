@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { request } from '../lib/api';
 import { refreshAccount } from '../lib/data';
-import { NO_DATA, money } from '../lib/format';
+import { NO_DATA } from '../lib/format';
+import { centsToInput, money } from '../lib/money';
 import { useTradingStore } from '../store/useTradingStore';
 import { ShieldAlert, TrendingUp, TrendingDown, Trash2, Clock, CheckSquare } from 'lucide-react';
 
@@ -24,14 +25,14 @@ export function Portfolio() {
   };
 
   // Calculate totals; null selama datanya belum ada
-  const marketValue = (pos: { quantity: number; average_entry_price: number; unrealized_pnl: number }) =>
-    pos.quantity * pos.average_entry_price + pos.unrealized_pnl;
+  const marketValue = (pos: { cost_basis_cents: number; unrealized_pnl_cents: number }) =>
+    pos.cost_basis_cents + pos.unrealized_pnl_cents;
   const sum = (value: (p: NonNullable<typeof positions>[number]) => number) =>
     positions && positions.reduce((total, p) => total + value(p), 0);
 
   const portfolioVal = sum(marketValue);
-  const totalRealizedPnL = sum(p => p.realized_pnl);
-  const totalUnrealizedPnL = sum(p => p.unrealized_pnl);
+  const totalRealizedPnL = sum(p => p.realized_pnl_cents);
+  const totalUnrealizedPnL = sum(p => p.unrealized_pnl_cents);
   const totalEquity = balance === null || portfolioVal === null ? null : balance + portfolioVal;
   const isPositive = totalUnrealizedPnL !== null && totalUnrealizedPnL >= 0;
   const signColor = (value: number | null) =>
@@ -133,21 +134,22 @@ export function Portfolio() {
                 </tr>
               ) : (
                 positions.map((pos) => {
-                  const avgPrice = pos.average_entry_price;
+                  // Server menyimpan total biaya; rata-ratanya hanya untuk ditampilkan.
+                  const avgPrice = pos.quantity ? pos.cost_basis_cents / pos.quantity : 0;
                   const value = marketValue(pos);
-                  const posPositive = pos.unrealized_pnl >= 0;
+                  const posPositive = pos.unrealized_pnl_cents >= 0;
 
                   return (
                     <tr key={pos.symbol} className="hover:bg-trading-darkBg hover:bg-opacity-25 transition-colors">
                       <td className="py-3.5 font-bold font-sans text-sm">{pos.symbol}</td>
-                      <td>{pos.quantity.toFixed(1)}</td>
-                      <td>${avgPrice.toFixed(2)}</td>
-                      <td>${value.toFixed(2)}</td>
+                      <td>{pos.quantity}</td>
+                      <td>{money(avgPrice)}</td>
+                      <td>{money(value)}</td>
                       <td className={posPositive ? 'text-trading-green' : 'text-trading-red'}>
-                        {posPositive ? '+' : ''}${pos.unrealized_pnl.toFixed(2)}
+                        {posPositive ? '+' : ''}${centsToInput(pos.unrealized_pnl_cents)}
                       </td>
-                      <td className={pos.realized_pnl >= 0 ? 'text-trading-green' : 'text-trading-red'}>
-                        ${pos.realized_pnl.toFixed(2)}
+                      <td className={pos.realized_pnl_cents >= 0 ? 'text-trading-green' : 'text-trading-red'}>
+                        ${centsToInput(pos.realized_pnl_cents)}
                       </td>
                     </tr>
                   );
@@ -186,9 +188,9 @@ export function Portfolio() {
                       {order.side}
                     </td>
                     <td>{order.type}</td>
-                    <td>{order.type === 'MARKET' ? 'MARKET' : `$${order.price.toFixed(2)}`}</td>
-                    <td>{order.quantity.toFixed(1)}</td>
-                    <td>{order.filled_quantity.toFixed(1)}</td>
+                    <td>{order.type === 'MARKET' ? 'MARKET' : money(order.price_cents)}</td>
+                    <td>{order.quantity}</td>
+                    <td>{order.filled_quantity}</td>
                     <td className="flex items-center space-x-1 mt-3">
                       <Clock size={12} className="text-yellow-500 shrink-0" />
                       <span className="text-[10px] uppercase font-bold text-yellow-500 font-sans">
@@ -240,9 +242,9 @@ export function Portfolio() {
                       {order.side}
                     </td>
                     <td>{order.type}</td>
-                    <td>{order.type === 'MARKET' ? 'MARKET' : `$${order.price.toFixed(2)}`}</td>
-                    <td>{order.quantity.toFixed(1)}</td>
-                    <td>{order.filled_quantity.toFixed(1)}</td>
+                    <td>{order.type === 'MARKET' ? 'MARKET' : money(order.price_cents)}</td>
+                    <td>{order.quantity}</td>
+                    <td>{order.filled_quantity}</td>
                     <td className="flex items-center space-x-1 mt-3">
                       {order.status === 'FILLED' ? (
                         <CheckSquare size={12} className="text-trading-green shrink-0" />

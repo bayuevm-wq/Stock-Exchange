@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { money, percent, volume } from './lib/format';
+import { percent, volume } from './lib/format';
+import { money } from './lib/money';
 import { useTradingStore } from './store/useTradingStore';
 import { useWebSocket } from './hooks/useWebSocket';
 import { Auth } from './components/Auth';
@@ -114,7 +115,7 @@ export default function App() {
             <div>
               <div className="text-gray-500 font-semibold mb-0.5">Last Price</div>
               <div className={`font-bold font-mono text-sm ${priceColor}`}>
-                {money(activeTicker?.last_price)}
+                {money(activeTicker?.last_price_cents)}
               </div>
             </div>
             <div>
@@ -126,11 +127,11 @@ export default function App() {
             </div>
             <div>
               <div className="text-gray-500 font-semibold mb-0.5">24h High</div>
-              <div className="font-bold font-mono">{money(activeTicker?.high)}</div>
+              <div className="font-bold font-mono">{money(activeTicker?.high_cents)}</div>
             </div>
             <div>
               <div className="text-gray-500 font-semibold mb-0.5">24h Low</div>
-              <div className="font-bold font-mono">{money(activeTicker?.low)}</div>
+              <div className="font-bold font-mono">{money(activeTicker?.low_cents)}</div>
             </div>
             <div>
               <div className="text-gray-500 font-semibold mb-0.5">24h Volume</div>
