@@ -56,7 +56,6 @@ func (u *user) snapshot() string {
 	// Cache riwayat diisi lewat antrean event, sesudah balasan order.
 	time.Sleep(200 * time.Millisecond)
 	p := u.portfolio()
-	p.Equity = 0 // ikut harga yang digerakkan bot
 	data, _ := json.MarshalIndent(map[string]any{
 		"portfolio": p,
 		"open":      u.list("/api/orders/open"),
@@ -80,6 +79,12 @@ func TestRestartKeepsEverything(t *testing.T) {
 			time.Sleep(500 * time.Millisecond) // bot sudah mengisi book
 			budi.order("BUY", "MARKET", 0, 10, 0)
 			budi.order("SELL", "MARKET", 0, 3, 0)
+			// Sisanya tanpa bot: market order bot bisa mengisi order yang jauh dari
+			// pasar selagi market maker mengganti kuotasinya, sehingga datanya
+			// berubah di antara foto dan kill. Pemulihan selagi bot aktif diuji
+			// TestKillDuringLoad.
+			s.shutdown()
+			s = w.start(options{})
 			limit := budi.order("BUY", "LIMIT", 1000, 5, 0)
 			budi.must(http.StatusOK, http.MethodPut, "/api/orders/AAPL/"+limit, `{"price_cents":1100,"quantity":4}`)
 			gone := budi.order("BUY", "LIMIT", 900, 1, 0)
@@ -96,7 +101,7 @@ func TestRestartKeepsEverything(t *testing.T) {
 			}
 
 			stop(s)
-			w.start(options{simulation: true})
+			w.start(options{})
 
 			// Token lama tetap berlaku, dan login ulang juga bisa.
 			if after := budi.snapshot(); after != before {

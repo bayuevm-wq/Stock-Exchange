@@ -94,8 +94,10 @@ func TestDatabaseOutageWhileRunning(t *testing.T) {
 	s := w.start(options{simulation: true, database: database})
 	budi := w.signUp("budi")
 	time.Sleep(500 * time.Millisecond)
-	resting := budi.order("BUY", "LIMIT", 1000, 5, 0)
-	other := budi.order("BUY", "LIMIT", 1000, 1, 0)
+	// STOP beli dengan pemicu $1.000: menunggu di luar order book, jadi bot tidak
+	// bisa mengisinya. Tiap lembar mengunci $1.050.
+	resting := budi.order("BUY", "STOP", 0, 2, 100_000)
+	other := budi.order("BUY", "STOP", 0, 1, 100_000)
 
 	p.set(true)
 	place := func() int {
@@ -114,7 +116,7 @@ func TestDatabaseOutageWhileRunning(t *testing.T) {
 	budi.must(http.StatusServiceUnavailable, http.MethodPost, "/api/register", w.client("siti").credentials(password))
 	// Pembatalan tetap jalan, dan data tetap bisa dibaca.
 	budi.must(http.StatusOK, http.MethodDelete, "/api/orders/AAPL/"+resting, "")
-	if got := budi.portfolio(); got.Reserved != 1000 {
+	if got := budi.portfolio(); got.Reserved != 105_000 {
 		t.Errorf("sesudah batal: %+v", got)
 	}
 
