@@ -9,7 +9,8 @@ Setiap tahap adalah satu pull request. Tahap berikutnya dimulai setelah pull req
 | 3 | Harga dan jumlah memakai bilangan bulat | `tahap-3-bilangan-bulat` |
 | 4A | Saldo aman, order aman, tes risiko | `tahap-4a-saldo-aman` |
 | 4B | Rahasia, akun, dan batasan akses | `tahap-4b-keamanan` |
-| 5 | Simpan data ke PostgreSQL | `tahap-5-database` |
+| 5A | Simpan dan pulihkan data di PostgreSQL | `tahap-5a-database` |
+| 5B | Riwayat dari database, candle, `/healthz` | `tahap-5b-riwayat` |
 | 6A | Ukur kecepatan dan perbarui README | `tahap-6a-benchmark` |
 | 6B | Deploy demo | `tahap-6b-deploy` |
 
@@ -223,7 +224,37 @@ Nomor 4 dan 5 sudah selesai di tahap 2 dan harus dipertahankan.
 
 **Tujuan:** akun, saldo, posisi, order aktif, dan riwayat tetap ada setelah server mati.
 
-**Keputusan**
+Tahap ini dibagi dua pull request: **5A** (simpan dan pulihkan data, branch `tahap-5a-database`) dan **5B** (riwayat dari database, candle, dan `/healthz`).
+
+### Keputusan 5A
+
+Daftar ini menggantikan yang berbeda di bawahnya.
+
+1. Setiap perubahan ledger dimasukkan ke antrean tulis selagi memegang lock ledger yang sama, jadi urutan antrean sama dengan urutan perubahan dan potongan di titik mana pun adalah keadaan yang sah. Penulis menyimpan potongan berurutan dalam satu transaksi database, paling lama tiap 50 ms. Satu perintah boleh terbagi ke dua transaksi database.
+2. Menyimpan aman diulang: yang disimpan nilai akhir saldo, posisi, dan order, dan transaksi dengan ID yang sudah ada diabaikan.
+3. Database memakai CHECK supaya saldo dan jumlah saham tidak minus, dan indeks unik untuk username huruf kecil.
+4. ID pengguna dari database, mulai 1001, tidak pernah dipakai ulang. Klaim ID per proses dihapus, jadi login berlaku setelah restart. `ADMIN_PASSWORD` baru mengganti hash lama. Kalau kosong, admin tidak bisa login dan token admin lama ditolak.
+5. Order aktif dipasang lagi menurut nomor urut antrean, dengan jumlah terisi utuh. Order yang diubah tetap di belakang antrean. Order MARKET yang terputus dibatalkan. Kuncian dihitung ulang dari order aktif.
+6. Harga terakhir tiap saham disimpan, dan harga acuan bot mulai dari situ.
+7. Order bot, saldo bot, dan transaksi antar-bot tidak disimpan. Transaksi pengguna dengan bot disimpan, dengan saldo dan posisi milik penggunanya saja.
+8. Satu server per database (advisory lock).
+9. Kalau database putus, order baru dibalas 503 sampai antrean tersimpan lagi. Pembatalan tetap jalan. Antrean tidak tumbuh tanpa batas.
+10. Tes database memakai database sementara. Tanpa `TEST_DATABASE_URL` tes itu dilewati di lokal dan gagal di CI.
+11. Docker Compose tanpa Redis dan `schema.sql`, password dari `.env`, menunggu database sehat, port database tidak dibuka.
+12. README menjelaskan cara membuat database dan menjalankan server di PowerShell.
+
+### Pembagian pekerjaan
+
+| Butir di bawah | 5A | 5B |
+|---|---|---|
+| Migrasi, akun, saldo, posisi, order, transaksi, pemulihan (pekerjaan 1, 2) | ya | |
+| Database tidak bisa dihubungi, mati normal (pekerjaan 5, 6) | ya | |
+| Riwayat dari database dengan pagination (pekerjaan 3) | | ya |
+| Candle 1 menit (pekerjaan 4) | | ya |
+| `/healthz` dan healthcheck aplikasi (pekerjaan 7) | | ya |
+| Semua "Tes wajib", Docker Compose | ya | |
+
+### Keputusan awal
 
 - PostgreSQL dengan `pgx/v5`. Migrasi disimpan di repo, ditanam ke binary dengan `embed`, dan dijalankan saat server menyala lewat `goose`.
 - Redis dihapus dari Docker Compose dan README karena tidak dipakai.
