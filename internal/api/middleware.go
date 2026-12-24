@@ -4,15 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 )
-
-var JwtKey = []byte("exchange_super_secret_key_12345")
 
 type Claims struct {
 	UserID   int64  `json:"user_id"`
@@ -33,7 +34,7 @@ type UserInfo struct {
 }
 
 // GenerateToken creates a JWT token for a user
-func GenerateToken(userID int64, username, bootID string) (string, error) {
+func GenerateToken(key []byte, userID int64, username, bootID string) (string, error) {
 	expirationTime := time.Now().Add(24 * time.Hour)
 	claims := &Claims{
 		UserID:   userID,
@@ -46,17 +47,17 @@ func GenerateToken(userID int64, username, bootID string) (string, error) {
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	return token.SignedString(JwtKey)
+	return token.SignedString(key)
 }
 
 // VerifyToken validates JWT token and returns claims
-func VerifyToken(tokenStr string) (*Claims, error) {
+func VerifyToken(key []byte, tokenStr string) (*Claims, error) {
 	claims := &Claims{}
 	token, err := jwt.ParseWithClaims(tokenStr, claims, func(token *jwt.Token) (interface{}, error) {
 		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
 		}
-		return JwtKey, nil
+		return key, nil
 	})
 
 	if err != nil {
@@ -72,7 +73,7 @@ func VerifyToken(tokenStr string) (*Claims, error) {
 // Authenticate memeriksa token dan memastikan akunnya memang ada: ID dan
 // username harus cocok, dan token harus dibuat oleh proses server ini.
 func (h *APIHandler) Authenticate(tokenStr string) (UserInfo, error) {
-	claims, err := VerifyToken(tokenStr)
+	claims, err := VerifyToken(h.jwtSecret, tokenStr)
 	if err != nil {
 		return UserInfo{}, err
 	}
@@ -93,19 +94,19 @@ func (h *APIHandler) AuthMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		authHeader := r.Header.Get("Authorization")
 		if authHeader == "" {
-			http.Error(w, `{"error":"missing authorization header"}`, http.StatusUnauthorized)
+			writeError(w, http.StatusUnauthorized, "missing authorization header")
 			return
 		}
 
 		parts := strings.Split(authHeader, " ")
 		if len(parts) != 2 || strings.ToLower(parts[0]) != "bearer" {
-			http.Error(w, `{"error":"invalid authorization format"}`, http.StatusUnauthorized)
+			writeError(w, http.StatusUnauthorized, "invalid authorization format")
 			return
 		}
 
 		userInfo, err := h.Authenticate(parts[1])
 		if err != nil {
-			http.Error(w, fmt.Sprintf(`{"error":"unauthorized: %v"}`, err), http.StatusUnauthorized)
+			writeError(w, http.StatusUnauthorized, "unauthorized: "+err.Error())
 			return
 		}
 
@@ -154,18 +155,37 @@ func (tb *TokenBucket) Allow() bool {
 	return false
 }
 
+// Catatan IP yang diam selama limiterIdle dibuang, paling sering sekali per
+// limiterSweep.
+const (
+	limiterIdle  = 10 * time.Minute
+	limiterSweep = time.Minute
+)
+
+type clientBucket struct {
+	bucket   *TokenBucket
+	lastSeen time.Time
+}
+
 type RateLimiter struct {
-	limiters map[string]*TokenBucket
-	capacity float64
-	rate     float64
-	mu       sync.Mutex
+	limiters  map[string]*clientBucket
+	capacity  float64
+	rate      float64
+	idle      time.Duration
+	lastSweep time.Time
+	now       func() time.Time // diganti di tes
+	mu        sync.Mutex
 }
 
 func NewRateLimiter(capacity, rate float64) *RateLimiter {
+	// Ember hanya boleh dibuang sesudah penuh lagi, supaya sama dengan yang baru.
+	refill := time.Duration(capacity / rate * float64(time.Second))
 	return &RateLimiter{
-		limiters: make(map[string]*TokenBucket),
+		limiters: make(map[string]*clientBucket),
 		capacity: capacity,
 		rate:     rate,
+		idle:     max(limiterIdle, refill),
+		now:      time.Now,
 	}
 }
 
@@ -173,28 +193,35 @@ func (rl *RateLimiter) getBucket(ip string) *TokenBucket {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
-	bucket, exists := rl.limiters[ip]
-	if !exists {
-		bucket = NewTokenBucket(rl.capacity, rl.rate)
-		rl.limiters[ip] = bucket
+	now := rl.now()
+	if now.Sub(rl.lastSweep) >= limiterSweep {
+		rl.lastSweep = now
+		for other, client := range rl.limiters {
+			if now.Sub(client.lastSeen) >= rl.idle {
+				delete(rl.limiters, other)
+			}
+		}
 	}
 
-	return bucket
+	client, exists := rl.limiters[ip]
+	if !exists {
+		client = &clientBucket{bucket: NewTokenBucket(rl.capacity, rl.rate)}
+		rl.limiters[ip] = client
+	}
+	client.lastSeen = now
+
+	return client.bucket
 }
 
 func (rl *RateLimiter) LimitMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ip := r.RemoteAddr
-		// Strip port if present
-		if idx := strings.LastIndex(ip, ":"); idx != -1 {
-			ip = ip[:idx]
+		ip, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			ip = r.RemoteAddr
 		}
 
-		bucket := rl.getBucket(ip)
-		if !bucket.Allow() {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusTooManyRequests)
-			w.Write([]byte(`{"error":"rate limit exceeded"}`))
+		if !rl.getBucket(ip).Allow() {
+			writeError(w, http.StatusTooManyRequests, "rate limit exceeded")
 			return
 		}
 
@@ -202,12 +229,46 @@ func (rl *RateLimiter) LimitMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// CORS Middleware
-func CORSMiddleware(next http.Handler) http.Handler {
+// BodyLimit menolak isi permintaan yang menyebut dirinya lebih dari 16 KB.
+// Isi tanpa panjang (chunked) dibatasi saat dibaca.
+func BodyLimit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS, PUT, DELETE")
-		w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization")
+		if r.ContentLength > maxBodyBytes {
+			writeError(w, http.StatusRequestEntityTooLarge, "request body exceeds 16 KB")
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// OriginAllowed memeriksa header Origin. Yang boleh: klien tanpa Origin (bukan
+// browser), asal yang sama dengan server, dan yang ada di daftar.
+func OriginAllowed(r *http.Request, allowed []string) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host) || slices.Contains(allowed, strings.ToLower(origin))
+}
+
+// CORSMiddleware menolak permintaan dari asal yang tidak diizinkan.
+func CORSMiddleware(allowed []string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Vary", "Origin")
+		if origin := r.Header.Get("Origin"); origin != "" {
+			if !OriginAllowed(r, allowed) {
+				writeError(w, http.StatusForbidden, "origin not allowed")
+				return
+			}
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS, PUT, DELETE")
+			w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization")
+		}
 
 		if r.Method == "OPTIONS" {
 			w.WriteHeader(http.StatusOK)

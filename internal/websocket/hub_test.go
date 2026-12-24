@@ -13,11 +13,11 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// connect membuka koneksi WebSocket ke hub sebagai userID.
-func connect(t *testing.T, hub *Hub, userID int64) *websocket.Conn {
+// connect membuka koneksi WebSocket ke hub.
+func connect(t *testing.T, hub *Hub) *websocket.Conn {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ServeWS(hub, w, r, userID)
+		ServeWS(hub, w, r)
 	}))
 	t.Cleanup(srv.Close)
 	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
@@ -53,7 +53,7 @@ func send(t *testing.T, conn *websocket.Conn, action, topic string) {
 func TestEveryFrameIsOneJSON(t *testing.T) {
 	hub := NewHub()
 	go hub.Run()
-	conn := connect(t, hub, 0)
+	conn := connect(t, hub)
 	send(t, conn, "subscribe", "market.trades")
 	readFrame(t, conn) // konfirmasi berlangganan
 
@@ -81,7 +81,7 @@ func TestSubscribeSendsKnownTickers(t *testing.T) {
 		"market.ticker":      {"AAPL", "MSFT"},
 		"market.ticker:MSFT": {"MSFT"},
 	} {
-		conn := connect(t, hub, 0)
+		conn := connect(t, hub)
 		send(t, conn, "subscribe", topic)
 		readFrame(t, conn) // konfirmasi
 		for _, symbol := range want {

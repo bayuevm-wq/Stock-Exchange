@@ -15,7 +15,8 @@ import (
 func TestOrderBookDepth(t *testing.T) {
 	pm := risk.NewPortfolioManager()
 	coord, events := matching.NewEngineCoordinator([]string{"AAPL"}, pm)
-	h := NewAPIHandler(coord, pm)
+	h := NewAPIHandler(coord, pm, testConfig())
+	pm.AddUser(&model.User{ID: 1, BalanceCents: 100_000_000})
 	pm.GrantShares(1, "AAPL", 25, 25)
 	h.StartEventConsumer(events)
 	coord.Start()

@@ -34,14 +34,51 @@ Arsitektur aplikasi ini dibangun dengan konsep *event-driven* yang memisahkan an
 6. **Market Simulator (Bot)**: Untuk menjaga agar kondisi pasar selalu memiliki likuiditas (simulasi yang hidup), `Simulator` berjalan di latar belakang menggunakan *goroutines*. Bot ini terus menempatkan dan membatalkan pesanan secara dinamis berdasarkan algoritma.
 7. **Pemantauan Metrik**: Metrik sistem seperti koneksi aktif dan jumlah pesanan yang dieksekusi terus diukur dan disajikan melalui endpoint `/metrics` untuk Prometheus.
 
+## 🔐 Akun dan Batasan Akses
+
+- Username 3 sampai 30 karakter: huruf, angka, titik, garis bawah, atau strip. Unik tanpa membedakan huruf besar dan kecil. `admin` dan `sim_bot_*` tidak bisa didaftarkan.
+- Password minimal 8 karakter dan paling banyak 72 byte (batas bcrypt).
+- WebSocket: kanal publik tidak perlu login. Untuk kanal pribadi, pesan pertama `{"action":"auth","token":"..."}`. Token di alamat diabaikan.
+- Isi permintaan paling besar 16 KB.
+- Akun disimpan di memori, jadi hilang saat server dimatikan.
+
 ## 🚀 Panduan Menjalankan Aplikasi
 
-Sistem ini sangat mudah dijalankan karena seluruh infrastruktur *backend* dan *database* sudah dikemas menggunakan Docker.
+### 0. Membuat `JWT_SECRET`
 
-### 1. Menjalankan Backend & Layanan Pendukung
-Pastikan Docker sudah terinstal, lalu jalankan perintah berikut di *root* direktori proyek:
-```bash
-docker-compose up -d --build
+Server menolak menyala tanpa `JWT_SECRET` berisi minimal 32 karakter. Buat nilai acak sendiri dan jangan menaruhnya di Git. Di PowerShell:
+
+```powershell
+$bytes = New-Object byte[] 32
+[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+$env:JWT_SECRET = [Convert]::ToBase64String($bytes)
+```
+
+Di Linux atau macOS: `export JWT_SECRET="$(openssl rand -base64 32)"`.
+
+| Variable | Wajib | Isi |
+|---|---|---|
+| `JWT_SECRET` | ya | minimal 32 karakter acak |
+| `ADMIN_PASSWORD` | tidak | minimal 12 karakter; akun `admin` hanya dibuat kalau diisi |
+| `ALLOWED_ORIGINS` | tidak | asal lain yang boleh memakai API dan WebSocket, dipisah koma; kosong berarti hanya asal yang sama |
+| `PORT` | tidak | bawaan 8080 |
+| `SIMULATION_ENABLED` | tidak | `false` mematikan bot |
+
+### 1a. Menjalankan backend tanpa Docker
+
+Di terminal yang sama dengan langkah 0, dari *root* proyek:
+
+```powershell
+go run ./cmd/exchange
+```
+
+### 1b. Atau dengan Docker Compose
+
+Compose membaca `JWT_SECRET` dari berkas `.env` (contoh: `.env.example`) dan gagal dengan pesan jelas kalau belum ada. Membuat `.env` sesudah langkah 0 di PowerShell:
+
+```powershell
+"JWT_SECRET=$env:JWT_SECRET" | Out-File -Encoding ascii .env
+docker compose up -d --build
 ```
 Layanan yang akan otomatis berjalan:
 - **API Server & WebSocket Gateway**: `http://localhost:8080`

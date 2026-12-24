@@ -9,6 +9,10 @@ services:
       - "8080:8080"
     environment:
       - PORT=8080
+      # Wajib, dari .env atau environment. Lihat .env.example.
+      - JWT_SECRET=${JWT_SECRET:?JWT_SECRET belum diisi. Salin .env.example menjadi .env lalu isi dengan nilai acak, lihat README}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-}
       - DB_HOST=postgres
       - DB_PORT=5432
       - DB_USER=postgres

@@ -118,3 +118,28 @@ test('order book terlihat di layar tanpa menggulir', async ({ page, backend }) =
     await expect(level).toBeInViewport({ timeout: 1000 });
   }
 });
+
+test('token dikirim sebagai pesan pertama, bukan di alamat', async ({ page, backend }) => {
+  void backend;
+  const feed = await fakeFeed(page);
+  await registerAndLogin(page);
+  await expect.poll(() => feed.sent.length).toBeGreaterThan(0);
+  const token = await page.evaluate(() => localStorage.getItem('token'));
+  expect(JSON.parse(feed.sent[0])).toEqual({ action: 'auth', token });
+  expect(feed.sockets.at(-1)!.url()).toMatch(/\/ws$/);
+});
+
+test('token ditolak WebSocket: keluar dan tidak menyambung ulang', async ({ page, backend }) => {
+  void backend;
+  const feed = await fakeFeed(page);
+  await registerAndLogin(page);
+  await expect.poll(() => feed.sent.length).toBeGreaterThan(0);
+
+  const before = feed.sockets.length;
+  const socket = feed.sockets.at(-1)!;
+  socket.send(JSON.stringify({ status: 'error', code: 'auth_failed', message: 'Invalid token' }));
+  await socket.close();
+  await expect(page.getByRole('button', { name: 'Connect Account' })).toBeVisible();
+  await page.waitForTimeout(5000); // lebih dari dua jeda menyambung ulang
+  expect(feed.sockets.length).toBe(before);
+});

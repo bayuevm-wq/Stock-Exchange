@@ -11,7 +11,9 @@ Backend, dari root repo:
 - Cek: `go vet ./...`
 - Tes: `go test ./...`
 - Tes data race: `go test -race ./...`. Butuh compiler C; di Windows sering gagal karena itu. Kalau gagal karena compiler, laporkan dan andalkan CI.
-- Jalankan: `go run ./cmd/exchange` (port 8080)
+- Jalankan: `go run ./cmd/exchange` (port 8080). Wajib `JWT_SECRET` (minimal 32 karakter acak), kalau tidak server menolak menyala. Di PowerShell:
+  `$b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); $env:JWT_SECRET = [Convert]::ToBase64String($b)`
+- Simulasi pasar lebih lama: `SIM_DAYS=5 SIM_SEED=1 go test -count=1 -timeout 0 -run '^TestBotsSurviveADay$' -v ./internal/simulation`
 
 Frontend, dari `frontend/`:
 
@@ -23,6 +25,7 @@ Frontend, dari `frontend/`:
 - `internal/matching`: satu goroutine per saham, menerima perintah lewat channel
 - `internal/book`: order book (AVL tree + FIFO per harga)
 - `internal/risk`: saldo, posisi, cek sebelum order
+- `internal/config`: pengaturan dari environment variable, menolak yang tidak aman
 - `internal/api`: handler HTTP, JWT, rate limit
 - `internal/websocket`: siaran ke klien
 - `internal/simulation`: bot pasar

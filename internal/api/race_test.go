@@ -20,7 +20,7 @@ import (
 func TestReadAPIWhileEngineRuns(t *testing.T) {
 	pm := risk.NewPortfolioManager()
 	coord, events := matching.NewEngineCoordinator([]string{"AAPL"}, pm)
-	h := NewAPIHandler(coord, pm)
+	h := NewAPIHandler(coord, pm, testConfig())
 	pm.GrantShares(1, "AAPL", 1_000_000, 1_000_000) // admin menjadi penjual
 	h.StartEventConsumer(events)
 	coord.Start()
