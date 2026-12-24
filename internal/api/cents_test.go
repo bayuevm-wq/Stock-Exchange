@@ -18,8 +18,8 @@ import (
 // punya 10 lembar berbiaya $100.
 func server(t *testing.T) (*APIHandler, *matching.EngineCoordinator, func(http.HandlerFunc, string, string) *httptest.ResponseRecorder) {
 	t.Helper()
-	coord, events := matching.NewEngineCoordinator([]string{"AAPL"})
 	pm := risk.NewPortfolioManager()
+	coord, events := matching.NewEngineCoordinator([]string{"AAPL"}, pm)
 	h := NewAPIHandler(coord, pm)
 	h.StartEventConsumer(events)
 	coord.Start()
@@ -42,6 +42,7 @@ func server(t *testing.T) (*APIHandler, *matching.EngineCoordinator, func(http.H
 	}
 	call(h.HandleRegister, "", `{"username":"budi","password":"rahasia-tes"}`)
 	pm.ProcessTradeUpdates(&model.Trade{BuyerID: 1001, Symbol: "AAPL", PriceCents: 1000, Quantity: 10})
+	pm.GrantShares(1, "AAPL", 100, 100) // admin dipakai tes sebagai penjual
 	return h, coord, call
 }
 

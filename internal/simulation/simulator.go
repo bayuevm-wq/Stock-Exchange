@@ -1,7 +1,10 @@
 package simulation
 
 import (
+	crand "crypto/rand"
+	"errors"
 	"fmt"
+	"log"
 	"math/rand/v2"
 	"sync"
 	"sync/atomic"
@@ -27,6 +30,21 @@ var startPrices = map[string]int64{
 	"AMZN": 18000,
 	"TSLA": 17500,
 }
+
+// Indeks botUsers.
+const (
+	botMaker = iota // market maker: satu akun untuk bid dan ask
+	botNoise
+	botTrend
+	botShock
+	botCount
+)
+
+// Modal awal tiap bot: uang, dan saham untuk semua simbol.
+const (
+	botCashCents = 100_000_000_000 // $1 miliar
+	botShares    = 10_000_000      // lembar per saham
+)
 
 // referenceMoveDivisor membatasi perubahan harga acuan per langkah:
 // 1/200 = 0,5%, paling sedikit 1 sen supaya saham murah tidak macet.
@@ -66,9 +84,10 @@ type Simulator struct {
 	botUsers []*model.User
 
 	// Order tracking for cancellations
-	botOrders  map[botSymbol][]string // order yang mungkin masih menunggu di book
-	orderMu    sync.Mutex
-	orderIDGen int64
+	botOrders map[botSymbol][]string // order yang mungkin masih menunggu di book
+	orderMu   sync.Mutex
+
+	rejected atomic.Int64 // order bot yang ditolak selain karena tidak ada ask
 
 	// Harga acuan bot per saham. Sengaja tidak diambil dari order book, supaya
 	// order pengguna tidak bisa menggeser harga bot.
@@ -86,14 +105,18 @@ func NewSimulator(coord *matching.EngineCoordinator, pm *risk.PortfolioManager, 
 		botOrders:   make(map[botSymbol][]string),
 	}
 
-	// Register 5 simulation bots with huge balances
-	for i := 0; i < 5; i++ {
+	// Bot mengikuti aturan risiko yang sama, jadi perlu modal uang dan saham.
+	for i := range botCount {
 		bot := &model.User{
 			ID:           int64(200 + i),
 			Username:     fmt.Sprintf("sim_bot_%d", i),
-			BalanceCents: 100_000_000_000, // $1 Billion virtual cash
+			BalanceCents: botCashCents,
+			IsBot:        true,
 		}
 		pm.AddUser(bot)
+		for _, symbol := range symbols {
+			pm.GrantShares(bot.ID, symbol, botShares, botShares*startPrice(symbol))
+		}
 		sim.botUsers = append(sim.botUsers, bot)
 	}
 
@@ -131,41 +154,38 @@ func (s *Simulator) Stop() {
 func (s *Simulator) seedInitialLiquidity() {
 	for _, symbol := range s.symbols {
 		price := startPrice(symbol)
+		bot := s.botUsers[botMaker].ID
 
-		bot := s.botUsers[0] // MM bot
-
-		// Seed 10 bid levels and 10 ask levels
+		// Seed 10 bid levels and 10 ask levels. Dilacak, supaya langkah market
+		// maker pertama membersihkannya.
 		for i := 1; i <= 10; i++ {
 			bidPrice, askPrice := quote(price, int64(i)*10)
 			qty := between(100, 999)
-
-			// Bid
-			bidOrder := &model.Order{
-				ID:         fmt.Sprintf("SIM-SEED-B-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol),
-				UserID:     bot.ID,
-				Symbol:     symbol,
-				Side:       model.SideBuy,
-				Type:       model.OrderTypeLimit,
-				PriceCents: bidPrice,
-				Quantity:   qty,
-				CreatedAt:  time.Now(),
-			}
-			s.coordinator.PlaceOrder(bidOrder)
-
-			// Ask
-			askOrder := &model.Order{
-				ID:         fmt.Sprintf("SIM-SEED-S-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol),
-				UserID:     bot.ID,
-				Symbol:     symbol,
-				Side:       model.SideSell,
-				Type:       model.OrderTypeLimit,
-				PriceCents: askPrice,
-				Quantity:   qty,
-				CreatedAt:  time.Now(),
-			}
-			s.coordinator.PlaceOrder(askOrder)
+			s.placeTracked(bot, symbol, model.SideBuy, bidPrice, qty)
+			s.placeTracked(bot, symbol, model.SideSell, askPrice, qty)
 		}
 	}
+}
+
+// place mengirim satu order bot. Harga 0 berarti order MARKET.
+func (s *Simulator) place(orderID string, userID int64, symbol string, side model.Side, priceCents, qty int64) {
+	orderType := model.OrderTypeLimit
+	if priceCents == 0 {
+		orderType = model.OrderTypeMarket
+	}
+	_, err := s.coordinator.PlaceOrder(&model.Order{ID: orderID, UserID: userID, Symbol: symbol,
+		Side: side, Type: orderType, PriceCents: priceCents, Quantity: qty})
+	// Tidak ada ask sesaat sesudah guncangan itu wajar; penolakan lain tidak.
+	if err != nil && !errors.Is(err, risk.ErrNoLiquidity) && s.rejected.Add(1) == 1 {
+		log.Printf("[MARKET SIMULATOR] order bot %d di %s ditolak: %v", userID, symbol, err)
+	}
+}
+
+// placeTracked memasang order LIMIT yang akan dibatalkan di langkah berikutnya.
+func (s *Simulator) placeTracked(userID int64, symbol string, side model.Side, priceCents, qty int64) {
+	orderID := crand.Text()
+	s.trackOrder(userID, symbol, orderID)
+	s.place(orderID, userID, symbol, side, priceCents, qty)
 }
 
 func (s *Simulator) trackOrder(userID int64, symbol, orderID string) {
@@ -183,7 +203,7 @@ func (s *Simulator) clearBotOrders(userID int64, symbol string) {
 	s.orderMu.Unlock()
 
 	for _, orderID := range orders {
-		s.coordinator.CancelOrder(symbol, orderID)
+		s.coordinator.CancelOrder(symbol, orderID, userID)
 	}
 }
 
@@ -227,15 +247,13 @@ func (s *Simulator) runMarketMakerBot(symbol string) {
 	}
 }
 
-// marketMakerStep mengganti order market maker di satu saham. MM memakai dua
-// akun bot: satu untuk bid, satu untuk ask.
+// marketMakerStep mengganti order market maker di satu saham. Bid selalu di
+// bawah harga acuan dan ask di atasnya, jadi satu akun tidak bertemu sendiri.
 func (s *Simulator) marketMakerStep(symbol string) {
-	bot1 := s.botUsers[0]
-	bot2 := s.botUsers[1]
+	bot := s.botUsers[botMaker].ID
 
 	// Cancel old MM orders
-	s.clearBotOrders(bot1.ID, symbol)
-	s.clearBotOrders(bot2.ID, symbol)
+	s.clearBotOrders(bot, symbol)
 
 	midPrice := s.advanceReference(symbol)
 
@@ -243,34 +261,8 @@ func (s *Simulator) marketMakerStep(symbol string) {
 	for i := 1; i <= 5; i++ {
 		bidPrice, askPrice := quote(midPrice, int64(i)*between(5, 15))
 		qty := between(10, 209)
-
-		// Place bids (bot1)
-		bidID := fmt.Sprintf("SIM-MM-B-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol)
-		s.trackOrder(bot1.ID, symbol, bidID)
-		s.coordinator.PlaceOrder(&model.Order{
-			ID:         bidID,
-			UserID:     bot1.ID,
-			Symbol:     symbol,
-			Side:       model.SideBuy,
-			Type:       model.OrderTypeLimit,
-			PriceCents: bidPrice,
-			Quantity:   qty,
-			CreatedAt:  time.Now(),
-		})
-
-		// Place asks (bot2)
-		askID := fmt.Sprintf("SIM-MM-S-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol)
-		s.trackOrder(bot2.ID, symbol, askID)
-		s.coordinator.PlaceOrder(&model.Order{
-			ID:         askID,
-			UserID:     bot2.ID,
-			Symbol:     symbol,
-			Side:       model.SideSell,
-			Type:       model.OrderTypeLimit,
-			PriceCents: askPrice,
-			Quantity:   qty,
-			CreatedAt:  time.Now(),
-		})
+		s.placeTracked(bot, symbol, model.SideBuy, bidPrice, qty)
+		s.placeTracked(bot, symbol, model.SideSell, askPrice, qty)
 	}
 }
 
@@ -291,27 +283,12 @@ func (s *Simulator) runNoiseTraderBot(symbol string) {
 }
 
 func (s *Simulator) noiseStep(symbol string) {
-	bot := s.botUsers[2] // Noise Bot
-
 	// Execute a random market buy or sell order
 	side := model.SideBuy
 	if rand.IntN(2) == 0 {
 		side = model.SideSell
 	}
-
-	// Random qty
-	qty := between(1, 50)
-
-	orderID := fmt.Sprintf("SIM-NOISE-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol)
-	s.coordinator.PlaceOrder(&model.Order{
-		ID:        orderID,
-		UserID:    bot.ID,
-		Symbol:    symbol,
-		Side:      side,
-		Type:      model.OrderTypeMarket,
-		Quantity:  qty,
-		CreatedAt: time.Now(),
-	})
+	s.place(crand.Text(), s.botUsers[botNoise].ID, symbol, side, 0, between(1, 50))
 }
 
 func (s *Simulator) runTrendFollowerBot(symbol string) {
@@ -334,7 +311,7 @@ func (s *Simulator) runTrendFollowerBot(symbol string) {
 
 // trendStep mengikuti perubahan harga sejak langkah sebelumnya.
 func (s *Simulator) trendStep(symbol string, prevPrice *int64) {
-	bot := s.botUsers[3] // Trend follower bot
+	bot := s.botUsers[botTrend]
 
 	// Batalkan sisa order langkah sebelumnya.
 	s.clearBotOrders(bot.ID, symbol)
@@ -362,24 +339,12 @@ func (s *Simulator) trendStep(symbol string, prevPrice *int64) {
 		price = bidPrice // aggressive sell limit
 	}
 
-	orderID := fmt.Sprintf("SIM-TREND-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol)
-	s.trackOrder(bot.ID, symbol, orderID)
-	s.coordinator.PlaceOrder(&model.Order{
-		ID:         orderID,
-		UserID:     bot.ID,
-		Symbol:     symbol,
-		Side:       side,
-		Type:       model.OrderTypeLimit,
-		PriceCents: price,
-		Quantity:   qty,
-		CreatedAt:  time.Now(),
-	})
+	s.placeTracked(bot.ID, symbol, side, price, qty)
 }
 
 func (s *Simulator) runShockGenerator() {
 	defer s.wg.Done()
 
-	bot := s.botUsers[4]                       // Shock Generator bot
 	ticker := time.NewTicker(15 * time.Second) // Check for shocks periodically
 	defer ticker.Stop()
 
@@ -388,42 +353,36 @@ func (s *Simulator) runShockGenerator() {
 		case <-s.stopChan:
 			return
 		case <-ticker.C:
-			// 10% chance to trigger a shock
-			if rand.IntN(100) >= 15 {
+			symbol, side, ok := s.rollShock()
+			if !ok {
 				continue
 			}
 
-			// Pick a random symbol
-			symbol := s.symbols[rand.IntN(len(s.symbols))]
-			shockType := "CRASH"
-			if rand.IntN(2) == 0 {
-				shockType = "SPIKE"
-			}
-
-			fmt.Printf("[MARKET SIMULATOR] Triggering market shock: %s for %s\n", shockType, symbol)
+			fmt.Printf("[MARKET SIMULATOR] Triggering market shock: %s for %s\n", side, symbol)
 
 			// Place a series of massive market orders to trigger panic/rally
 			for i := 0; i < 5; i++ {
-				side := model.SideSell
-				if shockType == "SPIKE" {
-					side = model.SideBuy
-				}
-
-				qty := between(500, 1999)
-				orderID := fmt.Sprintf("SIM-SHOCK-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol)
-
-				s.coordinator.PlaceOrder(&model.Order{
-					ID:        orderID,
-					UserID:    bot.ID,
-					Symbol:    symbol,
-					Side:      side,
-					Type:      model.OrderTypeMarket,
-					Quantity:  qty,
-					CreatedAt: time.Now(),
-				})
-
+				s.shockStep(symbol, side)
 				time.Sleep(100 * time.Millisecond)
 			}
 		}
 	}
+}
+
+// rollShock memutuskan apakah ada guncangan kali ini, di saham dan arah mana.
+func (s *Simulator) rollShock() (string, model.Side, bool) {
+	// 15% chance to trigger a shock
+	if rand.IntN(100) >= 15 {
+		return "", "", false
+	}
+	// Pick a random symbol
+	symbol := s.symbols[rand.IntN(len(s.symbols))]
+	if rand.IntN(2) == 0 {
+		return symbol, model.SideBuy, true
+	}
+	return symbol, model.SideSell, true
+}
+
+func (s *Simulator) shockStep(symbol string, side model.Side) {
+	s.place(crand.Text(), s.botUsers[botShock].ID, symbol, side, 0, between(500, 1999))
 }

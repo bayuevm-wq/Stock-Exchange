@@ -13,8 +13,10 @@ import (
 )
 
 func TestOrderBookDepth(t *testing.T) {
-	coord, events := matching.NewEngineCoordinator([]string{"AAPL"})
-	h := NewAPIHandler(coord, risk.NewPortfolioManager())
+	pm := risk.NewPortfolioManager()
+	coord, events := matching.NewEngineCoordinator([]string{"AAPL"}, pm)
+	h := NewAPIHandler(coord, pm)
+	pm.GrantShares(1, "AAPL", 25, 25)
 	h.StartEventConsumer(events)
 	coord.Start()
 	defer coord.Stop()

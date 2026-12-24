@@ -9,7 +9,7 @@ import (
 
 func TestCandlePerFullMinute(t *testing.T) {
 	events := make(chan *EngineEvent, 10)
-	engine := NewEngine("AAPL", events)
+	engine := NewEngine("AAPL", events, noRisk{})
 	start := time.Date(2026, 1, 1, 9, 15, 10, 0, time.UTC)
 
 	engine.updateCandle(&model.Trade{Symbol: "AAPL", PriceCents: 100, Quantity: 1, ExecutedAt: start})

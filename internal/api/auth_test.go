@@ -13,8 +13,9 @@ import (
 
 // boot meniru satu kali server menyala.
 func boot() *APIHandler {
-	coord, _ := matching.NewEngineCoordinator(nil)
-	return NewAPIHandler(coord, risk.NewPortfolioManager())
+	pm := risk.NewPortfolioManager()
+	coord, _ := matching.NewEngineCoordinator(nil, pm)
+	return NewAPIHandler(coord, pm)
 }
 
 // signUp mendaftar dan login, lalu mengembalikan token.

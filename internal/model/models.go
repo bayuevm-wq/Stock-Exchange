@@ -53,17 +53,21 @@ type Order struct {
 	StopPriceCents int64       `json:"stop_price_cents,omitempty"`
 	Status         OrderStatus `json:"status"`
 	CreatedAt      time.Time   `json:"created_at"`
+	// LimitCents adalah harga tertinggi per lembar yang boleh dibayar order beli,
+	// sebesar dana yang dikunci. Diisi modul risiko.
+	LimitCents int64 `json:"-"`
 }
 
+// Trade disiarkan ke siapa saja, jadi pengguna dan ordernya tidak ikut ditulis.
 type Trade struct {
 	ID            string    `json:"id"`
-	BuyerID       int64     `json:"buyer_id"`
-	SellerID      int64     `json:"seller_id"`
+	BuyerID       int64     `json:"-"`
+	SellerID      int64     `json:"-"`
 	Symbol        string    `json:"symbol"`
 	PriceCents    int64     `json:"price_cents"`
 	Quantity      int64     `json:"quantity"`
-	BuyerOrderID  string    `json:"buyer_order_id"`
-	SellerOrderID string    `json:"seller_order_id"`
+	BuyerOrderID  string    `json:"-"`
+	SellerOrderID string    `json:"-"`
 	ExecutedAt    time.Time `json:"executed_at"`
 }
 
@@ -71,6 +75,8 @@ type Position struct {
 	UserID   int64  `json:"user_id"`
 	Symbol   string `json:"symbol"`
 	Quantity int64  `json:"quantity"`
+	// ReservedQuantity adalah bagian Quantity yang dikunci order jual aktif.
+	ReservedQuantity int64 `json:"reserved_quantity"`
 	// CostBasisCents adalah total biaya seluruh lembar, bukan harga rata-rata.
 	CostBasisCents     int64 `json:"cost_basis_cents"`
 	RealizedPnLCents   int64 `json:"realized_pnl_cents"`
@@ -81,7 +87,11 @@ type User struct {
 	ID           int64  `json:"id"`
 	Username     string `json:"username"`
 	PasswordHash string `json:"-"`
-	BalanceCents int64  `json:"balance_cents"`
+	BalanceCents int64  `json:"balance_cents"` // total, termasuk yang terkunci
+	// ReservedCents adalah dana yang dikunci order beli aktif.
+	ReservedCents int64 `json:"reserved_cents"`
+	IsBot         bool  `json:"-"`
+	IsAdmin       bool  `json:"-"`
 }
 
 type Candlestick struct {

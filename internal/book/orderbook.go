@@ -2,6 +2,7 @@ package book
 
 import (
 	"container/list"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"time"
@@ -86,6 +87,7 @@ func (ob *OrderBook) matchBuyOrder(order *model.Order) []*model.Trade {
 	var trades []*model.Trade
 
 	// Match against asks (lowest ask first)
+matching:
 	for order.Quantity-order.FilledQuantity > 0 {
 		bestAskLimit := ob.asks.Min()
 		if bestAskLimit == nil {
@@ -96,6 +98,10 @@ func (ob *OrderBook) matchBuyOrder(order *model.Order) []*model.Trade {
 		if order.Type == model.OrderTypeLimit && bestAskLimit.Price > order.PriceCents {
 			break
 		}
+		// Order market tidak boleh melewati batas yang dananya dikunci.
+		if order.Type == model.OrderTypeMarket && order.LimitCents > 0 && bestAskLimit.Price > order.LimitCents {
+			break
+		}
 
 		// Match orders at this price level (FIFO priority)
 		elem := bestAskLimit.Orders.Front()
@@ -103,13 +109,19 @@ func (ob *OrderBook) matchBuyOrder(order *model.Order) []*model.Trade {
 			next := elem.Next()
 			matchedOrder := elem.Value.(*model.Order)
 
+			// Tidak boleh bertransaksi dengan diri sendiri: sisa order baru dibatalkan.
+			if matchedOrder.UserID == order.UserID {
+				order.Status = model.StatusCancelled
+				break matching
+			}
+
 			remIncoming := order.Quantity - order.FilledQuantity
 			remMatched := matchedOrder.Quantity - matchedOrder.FilledQuantity
 			execQty := min(remIncoming, remMatched)
 
 			// Execute trade
 			trade := &model.Trade{
-				ID:            fmt.Sprintf("TRD-%d-%s", time.Now().UnixNano(), ob.Symbol),
+				ID:            rand.Text(),
 				BuyerID:       order.UserID,
 				SellerID:      matchedOrder.UserID,
 				Symbol:        ob.Symbol,
@@ -156,6 +168,9 @@ func (ob *OrderBook) matchBuyOrder(order *model.Order) []*model.Trade {
 	}
 
 	// If the order is a LIMIT order and not fully filled, add it to the bids book
+	if order.Status == model.StatusCancelled {
+		return trades
+	}
 	if order.Type == model.OrderTypeLimit && order.Quantity-order.FilledQuantity > 0 {
 		limit, exists := ob.bidsMap[order.PriceCents]
 		if !exists {
@@ -178,6 +193,7 @@ func (ob *OrderBook) matchSellOrder(order *model.Order) []*model.Trade {
 	var trades []*model.Trade
 
 	// Match against bids (highest bid first)
+matching:
 	for order.Quantity-order.FilledQuantity > 0 {
 		bestBidLimit := ob.bids.Max()
 		if bestBidLimit == nil {
@@ -195,13 +211,19 @@ func (ob *OrderBook) matchSellOrder(order *model.Order) []*model.Trade {
 			next := elem.Next()
 			matchedOrder := elem.Value.(*model.Order)
 
+			// Tidak boleh bertransaksi dengan diri sendiri: sisa order baru dibatalkan.
+			if matchedOrder.UserID == order.UserID {
+				order.Status = model.StatusCancelled
+				break matching
+			}
+
 			remIncoming := order.Quantity - order.FilledQuantity
 			remMatched := matchedOrder.Quantity - matchedOrder.FilledQuantity
 			execQty := min(remIncoming, remMatched)
 
 			// Execute trade
 			trade := &model.Trade{
-				ID:            fmt.Sprintf("TRD-%d-%s", time.Now().UnixNano(), ob.Symbol),
+				ID:            rand.Text(),
 				BuyerID:       matchedOrder.UserID,
 				SellerID:      order.UserID,
 				Symbol:        ob.Symbol,
@@ -248,6 +270,9 @@ func (ob *OrderBook) matchSellOrder(order *model.Order) []*model.Trade {
 	}
 
 	// If the order is a LIMIT order and not fully filled, add it to the asks book
+	if order.Status == model.StatusCancelled {
+		return trades
+	}
 	if order.Type == model.OrderTypeLimit && order.Quantity-order.FilledQuantity > 0 {
 		limit, exists := ob.asksMap[order.PriceCents]
 		if !exists {
@@ -303,34 +328,13 @@ func (ob *OrderBook) CancelOrder(orderID string) bool {
 	return true
 }
 
-// ModifyOrder modifies an order by cancelling and replacing it to preserve price-time priority.
-func (ob *OrderBook) ModifyOrder(orderID string, newPriceCents, newQuantity int64) ([]*model.Trade, error) {
-	elem, exists := ob.ordersMap[orderID]
-	if !exists {
-		return nil, ErrOrderNotFound
+// Orders mengembalikan salinan semua order yang menunggu di book.
+func (ob *OrderBook) Orders() []model.Order {
+	orders := make([]model.Order, 0, len(ob.ordersMap))
+	for _, elem := range ob.ordersMap {
+		orders = append(orders, *elem.Value.(*model.Order))
 	}
-
-	oldOrder := elem.Value.(*model.Order)
-
-	// Keep a copy of relevant fields
-	newOrder := &model.Order{
-		ID:             oldOrder.ID,
-		UserID:         oldOrder.UserID,
-		Symbol:         oldOrder.Symbol,
-		Side:           oldOrder.Side,
-		Type:           oldOrder.Type,
-		PriceCents:     newPriceCents,
-		Quantity:       newQuantity,
-		FilledQuantity: 0,
-		Status:         model.StatusPending,
-		CreatedAt:      time.Now(),
-	}
-
-	// Cancel the old order
-	ob.CancelOrder(orderID)
-
-	// Insert the new order
-	return ob.AddOrder(newOrder)
+	return orders
 }
 
 // OrdersByUser menghitung order yang menunggu di book per pengguna.
