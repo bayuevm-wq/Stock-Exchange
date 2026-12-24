@@ -111,3 +111,20 @@ test('grafik menulis jam lokal', async ({ browser, backend }) => {
   expect(utcSameInstant.equals(utcSameClock), 'label waktu harus terlihat di gambar').toBe(false);
   expect(jakarta.equals(utcSameClock), 'jam di Jakarta harus 09:05').toBe(true);
 });
+
+test('form mengirim sen bulat dan tombol persen membulatkan ke bawah', async ({ page, backend }) => {
+  void backend;
+  await registerAndLogin(page);
+  await expect(page.getByText('Available Balance:').locator('+ span')).toHaveText('$10,000.00');
+  const price = page.locator('form input[step="0.01"]');
+  const quantity = page.locator('form input[step="1"]');
+  await price.fill('1.15');
+  await page.getByRole('button', { name: '25%' }).click();
+  await expect(quantity).toHaveValue('2173'); // $2.500 / $1,15 = 2173,9
+
+  const sent = page.waitForRequest(r => r.url().endsWith('/api/orders') && r.method() === 'POST');
+  await page.getByRole('button', { name: 'Buy AAPL' }).click();
+  expect((await sent).postDataJSON()).toEqual(
+    { symbol: 'AAPL', side: 'BUY', type: 'LIMIT', price_cents: 115, quantity: 2173, stop_price_cents: 0 });
+  await expect(page.getByText('Order submitted')).toBeVisible();
+});
