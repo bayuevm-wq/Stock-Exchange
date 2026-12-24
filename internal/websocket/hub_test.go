@@ -68,3 +68,26 @@ func TestEveryFrameIsOneJSON(t *testing.T) {
 		readFrame(t, conn)
 	}
 }
+
+func TestSubscribeSendsKnownTickers(t *testing.T) {
+	hub := NewHub()
+	price := 10.0
+	hub.Tickers = func() []model.MarketTicker {
+		return []model.MarketTicker{{Symbol: "AAPL", LastPrice: &price}, {Symbol: "MSFT", LastPrice: &price}}
+	}
+	go hub.Run()
+
+	for topic, want := range map[string][]string{
+		"market.ticker":      {"AAPL", "MSFT"},
+		"market.ticker:MSFT": {"MSFT"},
+	} {
+		conn := connect(t, hub, 0)
+		send(t, conn, "subscribe", topic)
+		readFrame(t, conn) // konfirmasi
+		for _, symbol := range want {
+			if got := readFrame(t, conn)["topic"]; got != "market.ticker:"+symbol {
+				t.Errorf("%s: topik %v, seharusnya market.ticker:%s", topic, got, symbol)
+			}
+		}
+	}
+}

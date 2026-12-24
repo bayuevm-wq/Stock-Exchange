@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
-	"time"
 
+	"github.com/antigravity/exchange/internal/market"
 	"github.com/antigravity/exchange/internal/matching"
 	"github.com/antigravity/exchange/internal/model"
 	"github.com/antigravity/exchange/internal/risk"
@@ -30,7 +30,19 @@ type APIHandler struct {
 	tradesHistory map[string][]*model.Trade         // Symbol -> Trades list
 	candlesMap    map[string][]*model.Candlestick   // Symbol -> Candles list
 
+	tickers *market.Tracker
+
+	// Publish meneruskan event ke siaran WebSocket sesudah cache di atas
+	// diperbarui, supaya klien yang memuat ulang mendapat data terbaru.
+	// Diisi sebelum StartEventConsumer.
+	Publish func(*matching.EngineEvent)
+
 	mu sync.RWMutex
+}
+
+// Tickers mengembalikan ticker semua saham yang sudah bertransaksi.
+func (h *APIHandler) Tickers() []model.MarketTicker {
+	return h.tickers.All()
 }
 
 func NewAPIHandler(coord *matching.EngineCoordinator, pm *risk.PortfolioManager) *APIHandler {
@@ -45,6 +57,7 @@ func NewAPIHandler(coord *matching.EngineCoordinator, pm *risk.PortfolioManager)
 		orderHistory:     make(map[int64][]*model.Order),
 		tradesHistory:    make(map[string][]*model.Trade),
 		candlesMap:       make(map[string][]*model.Candlestick),
+		tickers:          market.NewTracker(),
 	}
 
 	// Create a default system admin/sim bot user
@@ -62,6 +75,7 @@ func NewAPIHandler(coord *matching.EngineCoordinator, pm *risk.PortfolioManager)
 func (h *APIHandler) StartEventConsumer(eventChan <-chan *matching.EngineEvent) {
 	go func() {
 		for event := range eventChan {
+			var ticker *matching.EngineEvent
 			h.mu.Lock()
 
 			switch event.Type {
@@ -77,6 +91,12 @@ func (h *APIHandler) StartEventConsumer(eventChan <-chan *matching.EngineEvent) 
 			case matching.EventTrade:
 				trade := event.Data.(*model.Trade)
 				h.portfolioManager.ProcessTradeUpdates(trade)
+				ticker = &matching.EngineEvent{
+					Type:      matching.EventTicker,
+					Symbol:    trade.Symbol,
+					Timestamp: event.Timestamp,
+					Data:      h.tickers.Add(*trade),
+				}
 				h.tradesHistory[trade.Symbol] = append(h.tradesHistory[trade.Symbol], trade)
 				// Limit trades history to last 100
 				if len(h.tradesHistory[trade.Symbol]) > 100 {
@@ -101,6 +121,13 @@ func (h *APIHandler) StartEventConsumer(eventChan <-chan *matching.EngineEvent) 
 			}
 
 			h.mu.Unlock()
+
+			if h.Publish != nil {
+				h.Publish(event)
+				if ticker != nil {
+					h.Publish(ticker)
+				}
+			}
 		}
 	}()
 }
@@ -416,39 +443,13 @@ func (h *APIHandler) HandleGetOrderBook(w http.ResponseWriter, r *http.Request) 
 func (h *APIHandler) HandleGetTicker(w http.ResponseWriter, r *http.Request) {
 	symbol := r.PathValue("symbol")
 
-	snap, err := h.coordinator.GetSnapshot(symbol, 1)
-	if err != nil {
+	if _, err := h.coordinator.GetSnapshot(symbol, 1); err != nil {
 		http.Error(w, fmt.Sprintf(`{"error":"%v"}`, err), http.StatusNotFound)
 		return
 	}
 
-	h.mu.RLock()
-	trades := h.tradesHistory[symbol]
-	lastPrice := 0.0
-	if len(trades) > 0 {
-		lastPrice = trades[len(trades)-1].Price
-	}
-	h.mu.RUnlock()
-
-	bestBid := 0.0
-	bestAsk := 0.0
-	if len(snap.Bids) > 0 {
-		bestBid = snap.Bids[0].Price
-	}
-	if len(snap.Asks) > 0 {
-		bestAsk = snap.Asks[0].Price
-	}
-
-	ticker := model.MarketTicker{
-		Symbol:    symbol,
-		LastPrice: lastPrice,
-		High:      bestAsk, // placeholder
-		Low:       bestBid, // placeholder
-		Timestamp: time.Now(),
-	}
-
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(ticker)
+	json.NewEncoder(w).Encode(h.tickers.Ticker(symbol))
 }
 
 func (h *APIHandler) HandleGetCandles(w http.ResponseWriter, r *http.Request) {

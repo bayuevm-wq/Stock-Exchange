@@ -34,10 +34,19 @@ func main() {
 
 	// WebSocket Hub
 	hub := websocket.NewHub()
-	go hub.Run()
 
 	// API Gateway handler
 	apiHandler := api.NewAPIHandler(coordinator, portfolioManager)
+
+	// Siaran WebSocket boleh dibuang kalau antrean hub penuh.
+	apiHandler.Publish = func(event *matching.EngineEvent) {
+		select {
+		case hub.Broadcast <- event:
+		default:
+		}
+	}
+	hub.Tickers = apiHandler.Tickers
+	go hub.Run()
 
 	// Separate channel for API handler to process events asynchronously
 	apiEventChan := make(chan *matching.EngineEvent, 100000)
@@ -58,14 +67,7 @@ func main() {
 				metrics.ReportOrderPlaced(event.Symbol, string(o.Side), string(o.Type))
 			}
 
-			// Forward to WS Hub Broadcast
-			select {
-			case hub.Broadcast <- event:
-			default:
-				// Avoid blocking if WS hub queue fills up
-			}
-
-			// Forward to API Handler. Event ini memengaruhi saldo dan status
+			// Forward to API Handler, which then forwards to the WS hub. Event ini memengaruhi saldo dan status
 			// order, jadi tidak boleh dibuang: tunggu kalau antreannya penuh.
 			apiEventChan <- event
 		}

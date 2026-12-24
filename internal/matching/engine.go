@@ -24,6 +24,7 @@ const (
 	EventTrade          EventType = "TRADE"
 	EventBookUpdate     EventType = "BOOK_UPDATE"
 	EventCandleUpdate   EventType = "CANDLE_UPDATE"
+	EventTicker         EventType = "TICKER" // dibuat handler API, bukan engine
 )
 
 type EngineEvent struct {

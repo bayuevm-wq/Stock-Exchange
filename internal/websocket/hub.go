@@ -69,7 +69,8 @@ func (c *Client) readPump() {
 			continue
 		}
 
-		c.handleWSMessage(wsMsg)
+		// Diproses goroutine hub, satu-satunya yang boleh menutup Send.
+		c.Hub.requests <- request{client: c, msg: wsMsg}
 	}
 }
 
@@ -86,6 +87,7 @@ func (c *Client) handleWSMessage(msg WSMessage) {
 		}
 		c.Subscriptions[msg.Topic] = true
 		c.sendInfo("Subscribed to " + msg.Topic)
+		c.sendTickers(msg.Topic)
 	case "unsubscribe":
 		delete(c.Subscriptions, msg.Topic)
 		c.sendInfo("Unsubscribed from " + msg.Topic)
@@ -107,6 +109,28 @@ func (c *Client) sendInfo(infoStr string) {
 	select {
 	case c.Send <- b:
 	default:
+	}
+}
+
+// sendTickers mengirim ticker yang sudah ada, supaya layar tidak menunggu
+// transaksi berikutnya.
+func (c *Client) sendTickers(topic string) {
+	if c.Hub.Tickers == nil {
+		return
+	}
+	for _, ticker := range c.Hub.Tickers() {
+		full := "market.ticker:" + ticker.Symbol
+		if topic != "market.ticker" && topic != full {
+			continue
+		}
+		b, err := json.Marshal(map[string]interface{}{"topic": full, "timestamp": time.Now(), "data": ticker})
+		if err != nil {
+			continue
+		}
+		select {
+		case c.Send <- b:
+		default:
+		}
 	}
 }
 
@@ -139,12 +163,22 @@ func (c *Client) writePump() {
 	}
 }
 
+type request struct {
+	client *Client
+	msg    WSMessage
+}
+
 type Hub struct {
 	Clients    map[*Client]bool
 	Register   chan *Client
 	Unregister chan *Client
 	Broadcast  chan *matching.EngineEvent
+	requests   chan request
 	mu         sync.RWMutex
+
+	// Tickers memberi ticker terkini untuk klien yang baru berlangganan.
+	// Diisi sebelum Run.
+	Tickers func() []model.MarketTicker
 }
 
 func NewHub() *Hub {
@@ -153,6 +187,7 @@ func NewHub() *Hub {
 		Register:   make(chan *Client),
 		Unregister: make(chan *Client),
 		Broadcast:  make(chan *matching.EngineEvent, 100000),
+		requests:   make(chan request),
 	}
 }
 
@@ -170,6 +205,10 @@ func (h *Hub) Run() {
 				close(client.Send)
 			}
 			h.mu.Unlock()
+		case req := <-h.requests:
+			if h.Clients[req.client] {
+				req.client.handleWSMessage(req.msg)
+			}
 		case event := <-h.Broadcast:
 			h.broadcastEvent(event)
 		}
@@ -192,6 +231,8 @@ func (h *Hub) broadcastEvent(event *matching.EngineEvent) {
 		msgType = "market.orderbook"
 	case matching.EventCandleUpdate:
 		msgType = "market.candles"
+	case matching.EventTicker:
+		msgType = "market.ticker"
 	case matching.EventOrderAccepted, matching.EventOrderUpdated, matching.EventOrderCancelled, matching.EventOrderRejected:
 		msgType = "user.orders"
 	}
