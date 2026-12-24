@@ -1,14 +1,19 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
 import { test as base, expect, type Page } from '@playwright/test';
 import { BACKEND_PORT, BINARY } from './env';
+
+// Kunci acak per proses tes; tidak ada kunci yang tersimpan di repo.
+const jwtSecret = randomBytes(32).toString('base64');
 
 export class Backend {
   private process?: ChildProcess;
 
   async start() {
     this.process = spawn(resolve(BINARY), [], {
-      env: { ...process.env, PORT: String(BACKEND_PORT) },
+      // ALLOWED_ORIGINS kosong: web harus lolos lewat aturan asal yang sama.
+      env: { ...process.env, PORT: String(BACKEND_PORT), JWT_SECRET: jwtSecret, ALLOWED_ORIGINS: '' },
       stdio: 'ignore',
     });
     await expect

@@ -39,6 +39,12 @@ export function useWebSocket(): { status: ConnectionStatus } {
 
     const handleMessage = (event: MessageEvent) => {
       const message = JSON.parse(event.data);
+      // Token ditolak: keluar, jangan menyambung ulang dengan token yang sama.
+      if (message?.code === 'auth_failed') {
+        disposed = true;
+        if (useTradingStore.getState().token === token) useTradingStore.getState().logout();
+        return;
+      }
       if (!message?.topic) return;
       const state = useTradingStore.getState();
       const current = message.data?.symbol === state.selectedSymbol;
@@ -64,7 +70,7 @@ export function useWebSocket(): { status: ConnectionStatus } {
 
     const connect = () => {
       const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${scheme}//${window.location.host}/ws?token=${encodeURIComponent(token)}`);
+      const ws = new WebSocket(`${scheme}//${window.location.host}/ws`);
       wsRef.current = ws;
 
       ws.onopen = () => {
@@ -72,6 +78,8 @@ export function useWebSocket(): { status: ConnectionStatus } {
         followedRef.current = null;
         // Server bisa saja baru menyala ulang: data lama dibuang.
         if (dropped) useTradingStore.getState().resetMarket();
+        // Harus pesan pertama. Token tidak ditaruh di alamat, yang tercatat di log.
+        ws.send(JSON.stringify({ action: 'auth', token }));
         send(ws, 'subscribe', 'market.ticker');
         send(ws, 'subscribe', 'user.orders');
         follow(useTradingStore.getState().selectedSymbol);
