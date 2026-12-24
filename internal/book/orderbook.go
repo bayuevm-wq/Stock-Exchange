@@ -70,18 +70,26 @@ func (ob *OrderBook) AddOrder(order *model.Order) ([]*model.Trade, error) {
 
 	order.FilledQuantity = 0
 	order.Status = model.StatusPending
-	order.CreatedAt = time.Now()
-
-	var trades []*model.Trade
-
-	if order.Side == model.SideBuy {
-		trades = ob.matchBuyOrder(order)
-	} else {
-		trades = ob.matchSellOrder(order)
+	if order.CreatedAt.IsZero() {
+		order.CreatedAt = now()
 	}
 
-	return trades, nil
+	return ob.match(order), nil
 }
+
+// Restore memasang lagi order tersimpan tanpa mengosongkan jumlah terisi, status,
+// atau waktunya. Kalau harganya bertemu lawan, keduanya dicocokkan.
+func (ob *OrderBook) Restore(order *model.Order) []*model.Trade { return ob.match(order) }
+
+func (ob *OrderBook) match(order *model.Order) []*model.Trade {
+	if order.Side == model.SideBuy {
+		return ob.matchBuyOrder(order)
+	}
+	return ob.matchSellOrder(order)
+}
+
+// now dibulatkan ke mikrodetik, ketelitian yang disimpan database.
+func now() time.Time { return time.Now().Truncate(time.Microsecond) }
 
 func (ob *OrderBook) matchBuyOrder(order *model.Order) []*model.Trade {
 	var trades []*model.Trade
@@ -129,7 +137,7 @@ matching:
 				Quantity:      execQty,
 				BuyerOrderID:  order.ID,
 				SellerOrderID: matchedOrder.ID,
-				ExecutedAt:    time.Now(),
+				ExecutedAt:    now(),
 			}
 			trades = append(trades, trade)
 
@@ -231,7 +239,7 @@ matching:
 				Quantity:      execQty,
 				BuyerOrderID:  matchedOrder.ID,
 				SellerOrderID: order.ID,
-				ExecutedAt:    time.Now(),
+				ExecutedAt:    now(),
 			}
 			trades = append(trades, trade)
 
