@@ -23,13 +23,13 @@ type APIHandler struct {
 	userPasswords    map[string]string      // Username -> Bcrypt Hash
 	userIDs          int64
 	orderIDCounter   int64
-	
+
 	// History and open orders cache
 	openOrders    map[int64]map[string]*model.Order // UserID -> OrderID -> Order
 	orderHistory  map[int64][]*model.Order          // UserID -> Orders list
 	tradesHistory map[string][]*model.Trade         // Symbol -> Trades list
 	candlesMap    map[string][]*model.Candlestick   // Symbol -> Candles list
-	
+
 	mu sync.RWMutex
 }
 
@@ -63,17 +63,17 @@ func (h *APIHandler) StartEventConsumer(eventChan <-chan *matching.EngineEvent) 
 	go func() {
 		for event := range eventChan {
 			h.mu.Lock()
-			
+
 			switch event.Type {
 			case matching.EventOrderAccepted:
 				order := event.Data.(*model.Order)
 				h.portfolioManager.UpdateLastPrice(order.Symbol, order.Price)
-				
+
 				// Initialize maps if missing
 				if _, exists := h.openOrders[order.UserID]; !exists {
 					h.openOrders[order.UserID] = make(map[string]*model.Order)
 				}
-				
+
 				// If fully filled or cancelled, it shouldn't sit in open orders,
 				// but since this event marks acceptance, we add it if pending or partially filled.
 				if order.Status == model.StatusPending || order.Status == model.StatusPartiallyFilled {
@@ -114,9 +114,9 @@ func (h *APIHandler) StartEventConsumer(eventChan <-chan *matching.EngineEvent) 
 			case matching.EventBookUpdate:
 				// Handled downstream via websockets or active engine coordinator snapshot query.
 			}
-			
+
 			// Also update open orders if orders got filled due to trades.
-			// (Note: the engine emits ORDER_ACCEPTED then TRADE. The trade carries who bought/sold. 
+			// (Note: the engine emits ORDER_ACCEPTED then TRADE. The trade carries who bought/sold.
 			// We check the order statuses in the orderbook to clean up. But to keep it highly decoupled,
 			// the engine could also emit filled statuses. In our engine, we update order.Status in-place.
 			// Let's sweep the user's open orders and move any FILLED orders to history.)

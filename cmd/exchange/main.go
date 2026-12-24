@@ -48,7 +48,7 @@ func main() {
 	go func() {
 		for event := range eventChan {
 			// Record timing metrics for match operations
-			// (Since matching is fast, latency is updated inside engine.go, 
+			// (Since matching is fast, latency is updated inside engine.go,
 			// but we can update counters and gauges here)
 			switch event.Type {
 			case matching.EventTrade:

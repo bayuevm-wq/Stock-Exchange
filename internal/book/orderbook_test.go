@@ -65,7 +65,7 @@ func TestOrderBook_LimitOrderMatching(t *testing.T) {
 		t.Fatalf("AddOrder failed: %v", err)
 	}
 
-	// Should execute 2 trades: 
+	// Should execute 2 trades:
 	// 1. 10 shares against S1 @ 150.0
 	// 2. 2 shares against S3 @ 150.0 (due to FIFO priority S1 was first, then S3)
 	if len(trades) != 2 {

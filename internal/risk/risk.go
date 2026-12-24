@@ -20,13 +20,13 @@ var (
 const MaxOrderQuantity = 1000000.0 // Max 1,000,000 shares per order
 
 type LeaderboardEntry struct {
-	UserID        int64   `json:"user_id"`
-	Username      string  `json:"username"`
-	Balance       float64 `json:"balance"`
+	UserID         int64   `json:"user_id"`
+	Username       string  `json:"username"`
+	Balance        float64 `json:"balance"`
 	PortfolioValue float64 `json:"portfolio_value"`
-	TotalEquity   float64 `json:"total_equity"`
-	RealizedPnL   float64 `json:"realized_pnl"`
-	UnrealizedPnL float64 `json:"unrealized_pnl"`
+	TotalEquity    float64 `json:"total_equity"`
+	RealizedPnL    float64 `json:"realized_pnl"`
+	UnrealizedPnL  float64 `json:"unrealized_pnl"`
 }
 
 type PortfolioManager struct {
@@ -253,13 +253,13 @@ func (pm *PortfolioManager) GetLeaderboard() []LeaderboardEntry {
 		totalEquity := u.Balance + portfolioVal
 
 		entries = append(entries, LeaderboardEntry{
-			UserID:        u.ID,
-			Username:      u.Username,
-			Balance:       u.Balance,
+			UserID:         u.ID,
+			Username:       u.Username,
+			Balance:        u.Balance,
 			PortfolioValue: portfolioVal,
-			TotalEquity:   totalEquity,
-			RealizedPnL:   realizedPnL,
-			UnrealizedPnL: unrealizedPnL,
+			TotalEquity:    totalEquity,
+			RealizedPnL:    realizedPnL,
+			UnrealizedPnL:  unrealizedPnL,
 		})
 	}
 
