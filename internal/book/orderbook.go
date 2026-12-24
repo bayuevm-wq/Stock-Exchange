@@ -334,6 +334,15 @@ func (ob *OrderBook) ModifyOrder(orderID string, newPrice, newQuantity float64) 
 	return ob.AddOrder(newOrder)
 }
 
+// OrdersByUser menghitung order yang menunggu di book per pengguna.
+func (ob *OrderBook) OrdersByUser() map[int64]int {
+	counts := make(map[int64]int)
+	for _, elem := range ob.ordersMap {
+		counts[elem.Value.(*model.Order).UserID]++
+	}
+	return counts
+}
+
 // GetSnapshot returns the L2 order book snapshot up to the specified depth.
 func (ob *OrderBook) GetSnapshot(depth int) *model.OrderBookSnapshot {
 	bids := ob.bids.InOrderReverse()

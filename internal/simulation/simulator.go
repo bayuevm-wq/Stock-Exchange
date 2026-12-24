@@ -151,10 +151,6 @@ func (s *Simulator) clearBotOrders(userID int64, symbol string) {
 func (s *Simulator) runMarketMakerBot(symbol string) {
 	defer s.wg.Done()
 
-	// MM Bot runs as user index 0 and 1
-	bot1 := s.botUsers[0]
-	bot2 := s.botUsers[1]
-
 	ticker := time.NewTicker(800 * time.Millisecond)
 	defer ticker.Stop()
 
@@ -163,66 +159,74 @@ func (s *Simulator) runMarketMakerBot(symbol string) {
 		case <-s.stopChan:
 			return
 		case <-ticker.C:
-			// Cancel old MM orders
-			s.clearBotOrders(bot1.ID, symbol)
-			s.clearBotOrders(bot2.ID, symbol)
-
-			// Query current book to find spread/mid price
-			snap, err := s.coordinator.GetSnapshot(symbol, 1)
-			if err != nil {
-				continue
-			}
-
-			midPrice := 100.0
-			if len(snap.Bids) > 0 && len(snap.Asks) > 0 {
-				midPrice = (snap.Bids[0].Price + snap.Asks[0].Price) / 2
-			} else if len(snap.Bids) > 0 {
-				midPrice = snap.Bids[0].Price
-			} else if len(snap.Asks) > 0 {
-				midPrice = snap.Asks[0].Price
-			}
-
-			// Place new layered bids/asks around mid-price
-			for i := 1; i <= 5; i++ {
-				offset := float64(i) * (0.05 + rand.Float64()*0.10)
-				qty := 10.0 + rand.Float64()*200.0
-
-				// Place bids (bot1)
-				bidID := fmt.Sprintf("SIM-MM-B-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol)
-				s.trackOrder(bot1.ID, bidID)
-				s.coordinator.PlaceOrder(&model.Order{
-					ID:        bidID,
-					UserID:    bot1.ID,
-					Symbol:    symbol,
-					Side:      model.SideBuy,
-					Type:      model.OrderTypeLimit,
-					Price:     midPrice - offset,
-					Quantity:  qty,
-					CreatedAt: time.Now(),
-				})
-
-				// Place asks (bot2)
-				askID := fmt.Sprintf("SIM-MM-S-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol)
-				s.trackOrder(bot2.ID, askID)
-				s.coordinator.PlaceOrder(&model.Order{
-					ID:        askID,
-					UserID:    bot2.ID,
-					Symbol:    symbol,
-					Side:      model.SideSell,
-					Type:      model.OrderTypeLimit,
-					Price:     midPrice + offset,
-					Quantity:  qty,
-					CreatedAt: time.Now(),
-				})
-			}
+			s.marketMakerStep(symbol)
 		}
+	}
+}
+
+// marketMakerStep mengganti order market maker di satu saham. MM memakai dua
+// akun bot: satu untuk bid, satu untuk ask.
+func (s *Simulator) marketMakerStep(symbol string) {
+	bot1 := s.botUsers[0]
+	bot2 := s.botUsers[1]
+
+	// Cancel old MM orders
+	s.clearBotOrders(bot1.ID, symbol)
+	s.clearBotOrders(bot2.ID, symbol)
+
+	// Query current book to find spread/mid price
+	snap, err := s.coordinator.GetSnapshot(symbol, 1)
+	if err != nil {
+		return
+	}
+
+	midPrice := 100.0
+	if len(snap.Bids) > 0 && len(snap.Asks) > 0 {
+		midPrice = (snap.Bids[0].Price + snap.Asks[0].Price) / 2
+	} else if len(snap.Bids) > 0 {
+		midPrice = snap.Bids[0].Price
+	} else if len(snap.Asks) > 0 {
+		midPrice = snap.Asks[0].Price
+	}
+
+	// Place new layered bids/asks around mid-price
+	for i := 1; i <= 5; i++ {
+		offset := float64(i) * (0.05 + rand.Float64()*0.10)
+		qty := 10.0 + rand.Float64()*200.0
+
+		// Place bids (bot1)
+		bidID := fmt.Sprintf("SIM-MM-B-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol)
+		s.trackOrder(bot1.ID, bidID)
+		s.coordinator.PlaceOrder(&model.Order{
+			ID:        bidID,
+			UserID:    bot1.ID,
+			Symbol:    symbol,
+			Side:      model.SideBuy,
+			Type:      model.OrderTypeLimit,
+			Price:     midPrice - offset,
+			Quantity:  qty,
+			CreatedAt: time.Now(),
+		})
+
+		// Place asks (bot2)
+		askID := fmt.Sprintf("SIM-MM-S-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol)
+		s.trackOrder(bot2.ID, askID)
+		s.coordinator.PlaceOrder(&model.Order{
+			ID:        askID,
+			UserID:    bot2.ID,
+			Symbol:    symbol,
+			Side:      model.SideSell,
+			Type:      model.OrderTypeLimit,
+			Price:     midPrice + offset,
+			Quantity:  qty,
+			CreatedAt: time.Now(),
+		})
 	}
 }
 
 func (s *Simulator) runNoiseTraderBot(symbol string) {
 	defer s.wg.Done()
 
-	bot := s.botUsers[2]                             // Noise Bot
 	ticker := time.NewTicker(300 * time.Millisecond) // high frequency random execution
 	defer ticker.Stop()
 
@@ -231,33 +235,38 @@ func (s *Simulator) runNoiseTraderBot(symbol string) {
 		case <-s.stopChan:
 			return
 		case <-ticker.C:
-			// Execute a random market buy or sell order
-			side := model.SideBuy
-			if rand.Float64() > 0.5 {
-				side = model.SideSell
-			}
-
-			// Random qty
-			qty := 1.0 + rand.Float64()*49.0 // 1 to 50 shares
-
-			orderID := fmt.Sprintf("SIM-NOISE-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol)
-			s.coordinator.PlaceOrder(&model.Order{
-				ID:        orderID,
-				UserID:    bot.ID,
-				Symbol:    symbol,
-				Side:      side,
-				Type:      model.OrderTypeMarket,
-				Quantity:  qty,
-				CreatedAt: time.Now(),
-			})
+			s.noiseStep(symbol)
 		}
 	}
+}
+
+func (s *Simulator) noiseStep(symbol string) {
+	bot := s.botUsers[2] // Noise Bot
+
+	// Execute a random market buy or sell order
+	side := model.SideBuy
+	if rand.Float64() > 0.5 {
+		side = model.SideSell
+	}
+
+	// Random qty
+	qty := 1.0 + rand.Float64()*49.0 // 1 to 50 shares
+
+	orderID := fmt.Sprintf("SIM-NOISE-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol)
+	s.coordinator.PlaceOrder(&model.Order{
+		ID:        orderID,
+		UserID:    bot.ID,
+		Symbol:    symbol,
+		Side:      side,
+		Type:      model.OrderTypeMarket,
+		Quantity:  qty,
+		CreatedAt: time.Now(),
+	})
 }
 
 func (s *Simulator) runTrendFollowerBot(symbol string) {
 	defer s.wg.Done()
 
-	bot := s.botUsers[3] // Trend follower bot
 	ticker := time.NewTicker(1500 * time.Millisecond)
 	defer ticker.Stop()
 
@@ -268,46 +277,53 @@ func (s *Simulator) runTrendFollowerBot(symbol string) {
 		case <-s.stopChan:
 			return
 		case <-ticker.C:
-			snap, err := s.coordinator.GetSnapshot(symbol, 1)
-			if err != nil || len(snap.Bids) == 0 || len(snap.Asks) == 0 {
-				continue
-			}
-
-			midPrice := (snap.Bids[0].Price + snap.Asks[0].Price) / 2
-			if prevPrice == 0 {
-				prevPrice = midPrice
-				continue
-			}
-
-			// Follow the price change
-			priceDiff := midPrice - prevPrice
-			prevPrice = midPrice
-
-			if priceDiff == 0 {
-				continue
-			}
-
-			qty := 50.0 + rand.Float64()*150.0
-			side := model.SideBuy
-			price := midPrice + 0.10 // aggressive buy limit
-			if priceDiff < 0 {
-				side = model.SideSell
-				price = midPrice - 0.10 // aggressive sell limit
-			}
-
-			orderID := fmt.Sprintf("SIM-TREND-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol)
-			s.coordinator.PlaceOrder(&model.Order{
-				ID:        orderID,
-				UserID:    bot.ID,
-				Symbol:    symbol,
-				Side:      side,
-				Type:      model.OrderTypeLimit,
-				Price:     price,
-				Quantity:  qty,
-				CreatedAt: time.Now(),
-			})
+			s.trendStep(symbol, &prevPrice)
 		}
 	}
+}
+
+// trendStep mengikuti perubahan harga sejak langkah sebelumnya.
+func (s *Simulator) trendStep(symbol string, prevPrice *float64) {
+	bot := s.botUsers[3] // Trend follower bot
+
+	snap, err := s.coordinator.GetSnapshot(symbol, 1)
+	if err != nil || len(snap.Bids) == 0 || len(snap.Asks) == 0 {
+		return
+	}
+
+	midPrice := (snap.Bids[0].Price + snap.Asks[0].Price) / 2
+	if *prevPrice == 0 {
+		*prevPrice = midPrice
+		return
+	}
+
+	// Follow the price change
+	priceDiff := midPrice - *prevPrice
+	*prevPrice = midPrice
+
+	if priceDiff == 0 {
+		return
+	}
+
+	qty := 50.0 + rand.Float64()*150.0
+	side := model.SideBuy
+	price := midPrice + 0.10 // aggressive buy limit
+	if priceDiff < 0 {
+		side = model.SideSell
+		price = midPrice - 0.10 // aggressive sell limit
+	}
+
+	orderID := fmt.Sprintf("SIM-TREND-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol)
+	s.coordinator.PlaceOrder(&model.Order{
+		ID:        orderID,
+		UserID:    bot.ID,
+		Symbol:    symbol,
+		Side:      side,
+		Type:      model.OrderTypeLimit,
+		Price:     price,
+		Quantity:  qty,
+		CreatedAt: time.Now(),
+	})
 }
 
 func (s *Simulator) runShockGenerator() {

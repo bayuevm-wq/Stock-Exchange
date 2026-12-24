@@ -53,6 +53,10 @@ type ModifyOrderCmd struct {
 	Res         chan error
 }
 
+type countOrdersCmd struct {
+	res chan map[int64]int
+}
+
 type Engine struct {
 	Symbol     string
 	OrderBook  *book.OrderBook
@@ -124,6 +128,8 @@ func (e *Engine) run() {
 			c.Res <- e.handleCancelOrder(c.OrderID)
 		case *ModifyOrderCmd:
 			c.Res <- e.handleModifyOrder(c.OrderID, c.NewPrice, c.NewQuantity)
+		case *countOrdersCmd:
+			c.res <- e.OrderBook.OrdersByUser()
 		}
 	}
 }
@@ -465,6 +471,22 @@ func (ec *EngineCoordinator) ModifyOrder(symbol, orderID string, newPrice, newQu
 	case <-time.After(5 * time.Second):
 		return errors.New("timeout modifying order in matching engine queue")
 	}
+}
+
+// OrdersByUser menghitung order yang menunggu di book, ditanyakan lewat
+// goroutine engine.
+func (ec *EngineCoordinator) OrdersByUser(symbol string) (map[int64]int, error) {
+	ec.mu.RLock()
+	eng, exists := ec.engines[symbol]
+	ec.mu.RUnlock()
+
+	if !exists {
+		return nil, fmt.Errorf("%w: %s", ErrEngineNotFound, symbol)
+	}
+
+	cmd := &countOrdersCmd{res: make(chan map[int64]int, 1)}
+	eng.inChan <- cmd
+	return <-cmd.res, nil
 }
 
 func (ec *EngineCoordinator) GetSnapshot(symbol string, depth int) (*model.OrderBookSnapshot, error) {
