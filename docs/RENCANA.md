@@ -7,7 +7,8 @@ Setiap tahap adalah satu pull request. Tahap berikutnya dimulai setelah pull req
 | 1 | Bersihkan repo dan pasang CI | `tahap-1-ci` |
 | 2 | Web tampil dengan data asli | `tahap-2-web-data-asli` |
 | 3 | Harga dan jumlah memakai bilangan bulat | `tahap-3-bilangan-bulat` |
-| 4 | Saldo aman, order aman, tes risiko | `tahap-4-risiko-keamanan` |
+| 4A | Saldo aman, order aman, tes risiko | `tahap-4a-saldo-aman` |
+| 4B | Rahasia, akun, dan batasan akses | `tahap-4b-keamanan` |
 | 5 | Simpan data ke PostgreSQL | `tahap-5-database` |
 | 6A | Ukur kecepatan dan perbarui README | `tahap-6a-benchmark` |
 | 6B | Deploy demo | `tahap-6b-deploy` |
@@ -130,7 +131,7 @@ Keputusan yang berlaku untuk semua tahap:
 
 ---
 
-## Tahap 4: Saldo aman, order aman, tes risiko
+## Tahap 4A: Saldo aman, order aman, tes risiko
 
 **Tujuan:** tidak ada cara membuat saldo atau posisi minus, dan tidak ada yang bisa menyentuh order orang lain.
 
@@ -158,25 +159,25 @@ Keputusan yang berlaku untuk semua tahap:
 - Order yang akan bertemu order milik pengguna yang sama: sisa order baru dibatalkan.
 - Bot mengikuti aturan risiko yang sama. Beri modal awal uang dan saham yang cukup.
 
-**Pekerjaan**
+**Kejelasan tambahan**
+
+- Saat balasan order, batal, atau ubah dikirim ke klien, saldo, posisi, dan kuncian sudah final. Penyelesaian transaksi tidak menunggu antrean event. Beli lalu langsung jual selalu berhasil.
+- Side selain BUY/SELL dan tipe selain LIMIT/MARKET/STOP ditolak dengan 400. MARKET dengan `price_cents` selain 0 ditolak dengan 400.
+- Ubah order: kuncian baru dan lama ditukar secara atomik. Kalau dana untuk order baru kurang, order lama tetap utuh di posisi antreannya.
+- Market maker memakai satu akun untuk bid dan ask. Order likuiditas awal ikut dilacak dan dibersihkan di langkah pertama. Setiap bot mendapat saham awal untuk semua simbol.
+- Bot dan admin tidak tampil di leaderboard.
+- API portofolio menambah `reserved_cents` dan jumlah saham terkunci per posisi. Web menampilkan dana yang bisa dipakai dan dana terkunci secara terpisah, dan tombol persen memakai yang bisa dipakai. Posisi 0 lembar tidak tampil di tabel, tetapi laba terealisasinya tetap dihitung.
+
+**Pekerjaan** (nomor mengikuti daftar Tahap 4 semula)
 
 1. Terapkan penguncian di `internal/risk`.
 2. Cek kepemilikan di dalam engine untuk batal dan ubah, termasuk untuk order STOP. Untuk ubah order: validasi dulu, sesuaikan kuncian, baru ganti ordernya.
 3. ID order dan transaksi memakai `crypto/rand.Text()`, bukan nomor urut atau waktu.
-4. Sudah selesai di tahap 2: antrean event ke handler API di `main.go` tidak lagi membuang event.
-5. Sudah selesai di tahap 2: event membawa salinan data, dan `GetPortfolio` serta `GetLeaderboard` tidak menulis saat memegang read lock. Pertahankan.
-6. Kunci JWT dari `JWT_SECRET`, minimal 32 karakter. Server menolak menyala tanpa itu. Kunci lama sudah publik dan tidak boleh dipakai lagi.
-7. Hapus akun `admin/admin123`. Akun admin hanya dibuat bila `ADMIN_PASSWORD` diisi.
-8. Tambah `.env.example` tanpa nilai rahasia.
-9. Token WebSocket dikirim sebagai pesan pertama, bukan di alamat.
-10. Batasi asal CORS dan WebSocket lewat environment variable.
-11. Batasi ukuran body. Username 3 sampai 30 karakter, password minimal 8.
-12. Hash bcrypt dihitung sebelum mengambil lock. Sekarang setiap pendaftaran menahan pemrosesan event.
-13. Buat respons error dengan encoder JSON, bukan `fmt.Sprintf`.
-14. Buang catatan rate limiter untuk IP yang sudah lama diam.
 15. Pesan `market.trades` dan `GET /api/market/trades` tidak boleh membocorkan ID pengguna dan ID order. Sekarang keduanya mengirim `buyer_id`, `seller_id`, `buyer_order_id`, dan `seller_order_id` ke siapa saja.
 16. Order yang gagal diubah tetap ada di bursa dan di daftar order aktif. Sekarang ordernya hilang dari bursa tetapi masih tampil aktif. Sejak tahap 3, handler HTTP menolak jumlah dan harga di luar batas sebelum sampai ke engine, tetapi engine masih membatalkan order lama lebih dulu.
 17. Order bot tidak disimpan di `openOrders` dan `orderHistory` milik handler API. Sekarang riwayatnya bertambah sekitar 80 per detik tanpa batas.
+
+Nomor 4 dan 5 sudah selesai di tahap 2 dan harus dipertahankan.
 
 **Tes wajib**
 
@@ -187,11 +188,33 @@ Keputusan yang berlaku untuk semua tahap:
   - tidak ada saldo atau posisi minus
   - setelah semua order dibatalkan, tidak ada dana atau saham yang masih terkunci
 - `go test -race ./...` bersih, termasuk tes yang membaca API saat engine berjalan.
+- Invarian tambahan di tes acak: dana terkunci setiap pengguna selalu sama dengan jumlah kebutuhan semua order aktifnya, begitu juga sahamnya. Pengguna bermodal kecil supaya penolakan benar-benar terjadi, dan seed acak dicetak saat gagal.
+- Langkah bot setara 24 jam tanpa menunggu waktu nyata: bid dan ask tetap ada dan tidak ada order bot yang ditolak karena dana atau saham kurang.
 
 **Selesai jika**
 
 - Semua tes di atas lulus di CI.
 - Cakupan tes `internal/risk` minimal 90%.
+
+---
+
+## Tahap 4B: Rahasia, akun, dan batasan akses
+
+**Pekerjaan** (nomor mengikuti daftar Tahap 4 semula)
+
+6. Kunci JWT dari `JWT_SECRET`, minimal 32 karakter. Server menolak menyala tanpa itu. Kunci lama sudah publik dan tidak boleh dipakai lagi.
+7. Hapus akun `admin/admin123`. Akun admin hanya dibuat bila `ADMIN_PASSWORD` diisi.
+8. Tambah `.env.example` tanpa nilai rahasia.
+9. Token WebSocket dikirim sebagai pesan pertama, bukan di alamat.
+10. Batasi asal CORS dan WebSocket lewat environment variable.
+11. Batasi ukuran body. Username 3 sampai 30 karakter, password minimal 8.
+12. Hash bcrypt dihitung sebelum mengambil lock. Sekarang setiap pendaftaran menahan pemrosesan event.
+13. Buat respons error dengan encoder JSON, bukan `fmt.Sprintf`.
+14. Buang catatan rate limiter untuk IP yang sudah lama diam.
+
+**Selesai jika**
+
+- Semua tes lulus di CI.
 - `grep -rn "admin123\|exchange_super_secret" .` hanya menemukan dokumen ini.
 
 ---
