@@ -101,4 +101,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: docker build .
+      - run: docker build -t exchange .
+      - name: Tanpa JWT_SECRET harus gagal dengan jelas
+        run: |
+          if out="$(docker run --rm exchange 2>&1)"; then
+            echo "Kontainer menyala tanpa JWT_SECRET"; exit 1
+          fi
+          echo "$out" | grep "JWT_SECRET belum diisi"
+          if out="$(docker compose config -q 2>&1)"; then
+            echo "Compose diterima tanpa JWT_SECRET"; exit 1
+          fi
+          echo "$out" | grep "JWT_SECRET belum diisi"
+      - name: Dengan kunci acak, menyala dan melayani
+        run: |
+          JWT_SECRET="$(openssl rand -base64 32)"
+          export JWT_SECRET
+          docker compose config -q
+          docker run -d --name exchange -e JWT_SECRET -p 8080:8080 exchange
+          curl --retry 20 --retry-delay 1 --retry-all-errors -fsS http://localhost:8080/api/market/ticker/AAPL
+          docker rm -f exchange
