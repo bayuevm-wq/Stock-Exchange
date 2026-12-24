@@ -16,7 +16,7 @@ Keputusan yang berlaku untuk semua tahap:
 
 - Jumlah saham selalu lembar utuh.
 - Uang disimpan sebagai sen dalam `int64`.
-- Android dibekukan sampai tahap 6 selesai. Proyeknya belum punya Gradle wrapper dan ikon yang dirujuk manifest, dan format API akan berubah di tahap 3. Tulis status ini di README.
+- Fitur Android dibekukan sampai tahap 6 selesai, karena format API akan berubah di tahap 3. Sejak tahap 1B proyeknya bisa di-build menjadi APK debug dan diperiksa di CI, tetapi aplikasinya belum diuji berjalan. Tulis status ini di README.
 
 ---
 
