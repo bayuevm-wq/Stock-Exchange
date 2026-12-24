@@ -1,16 +1,21 @@
 package api
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"io"
 	"net/http"
+	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode/utf8"
 
 	"github.com/antigravity/exchange/internal/book"
+	"github.com/antigravity/exchange/internal/config"
 	"github.com/antigravity/exchange/internal/market"
 	"github.com/antigravity/exchange/internal/matching"
 	"github.com/antigravity/exchange/internal/model"
@@ -18,13 +23,34 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+const (
+	minPasswordLength = 8         // karakter
+	maxBodyBytes      = 16 * 1024 // isi permintaan
+)
+
+// usernamePattern: 3 sampai 30 huruf, angka, titik, garis bawah, atau strip.
+var usernamePattern = regexp.MustCompile(`^[A-Za-z0-9._-]{3,30}$`)
+
+// reservedUsername: nama admin dan bot tidak bisa didaftarkan. key sudah huruf kecil.
+func reservedUsername(key string) bool {
+	return key == "admin" || strings.HasPrefix(key, "sim_bot_")
+}
+
 type APIHandler struct {
 	coordinator      *matching.EngineCoordinator
 	portfolioManager *risk.PortfolioManager
-	dbUsers          map[string]*model.User // Username -> User
+	dbUsers          map[string]*model.User // username huruf kecil -> User
 	dbUsersByID      map[int64]*model.User  // ID -> User
-	userPasswords    map[string]string      // Username -> Bcrypt Hash
+	userPasswords    map[string][]byte      // username huruf kecil -> hash bcrypt
 	userIDs          int64
+
+	jwtSecret []byte
+	// Diisi NewAPIHandler; tes menggantinya untuk mengamati pemanggilan.
+	hashPassword    func(password []byte) ([]byte, error)
+	comparePassword func(hash, password []byte) error
+	// dummyHash dibandingkan saat username tidak ada, supaya lamanya sama dengan
+	// password salah.
+	dummyHash []byte
 
 	// History and open orders cache
 	openOrders    map[int64]map[string]*model.Order // UserID -> OrderID -> Order
@@ -49,31 +75,49 @@ func (h *APIHandler) Tickers() []model.MarketTicker {
 	return h.tickers.All()
 }
 
-func NewAPIHandler(coord *matching.EngineCoordinator, pm *risk.PortfolioManager) *APIHandler {
+func NewAPIHandler(coord *matching.EngineCoordinator, pm *risk.PortfolioManager, cfg config.Config) *APIHandler {
 	handler := &APIHandler{
 		coordinator:      coord,
 		portfolioManager: pm,
 		dbUsers:          make(map[string]*model.User),
 		dbUsersByID:      make(map[int64]*model.User),
-		userPasswords:    make(map[string]string),
-		userIDs:          1000, // Start user IDs from 1000
-		openOrders:       make(map[int64]map[string]*model.Order),
-		orderHistory:     make(map[int64][]*model.Order),
-		tradesHistory:    make(map[string][]*model.Trade),
-		candlesMap:       make(map[string][]*model.Candlestick),
-		tickers:          market.NewTracker(),
-		bootID:           rand.Text(),
+		userPasswords:    make(map[string][]byte),
+		jwtSecret:        cfg.JWTSecret,
+		hashPassword: func(password []byte) ([]byte, error) {
+			return bcrypt.GenerateFromPassword(password, bcrypt.DefaultCost)
+		},
+		comparePassword: bcrypt.CompareHashAndPassword,
+		userIDs:         1000, // Start user IDs from 1000
+		openOrders:      make(map[int64]map[string]*model.Order),
+		orderHistory:    make(map[int64][]*model.Order),
+		tradesHistory:   make(map[string][]*model.Trade),
+		candlesMap:      make(map[string][]*model.Candlestick),
+		tickers:         market.NewTracker(),
+		bootID:          rand.Text(),
 	}
 
-	// Create a default system admin/sim bot user
-	admin := &model.User{ID: 1, Username: "admin", BalanceCents: 10_000_000_000, IsAdmin: true} // $100 juta
-	handler.dbUsers["admin"] = admin
-	handler.dbUsersByID[1] = admin
-	hash, _ := bcrypt.GenerateFromPassword([]byte("admin123"), bcrypt.DefaultCost)
-	handler.userPasswords["admin"] = string(hash)
-	pm.AddUser(admin)
+	handler.dummyHash = mustHash(handler, rand.Text())
+
+	// Akun admin hanya ada kalau ADMIN_PASSWORD diisi.
+	if cfg.AdminPassword != "" {
+		admin := &model.User{ID: 1, Username: "admin", BalanceCents: 10_000_000_000, IsAdmin: true} // $100 juta
+		handler.dbUsers["admin"] = admin
+		handler.dbUsersByID[1] = admin
+		handler.userPasswords["admin"] = mustHash(handler, cfg.AdminPassword)
+		pm.AddUser(admin)
+	}
 
 	return handler
+}
+
+// mustHash hanya dipakai saat menyala, dengan password yang panjangnya sudah
+// diperiksa.
+func mustHash(h *APIHandler, password string) []byte {
+	hash, err := h.hashPassword([]byte(password))
+	if err != nil {
+		panic("bcrypt: " + err.Error())
+	}
+	return hash
 }
 
 // StartEventConsumer listens to events from matching engine eventChan and updates HTTP caches
@@ -181,8 +225,20 @@ func writeOrderError(w http.ResponseWriter, err error) {
 
 // decodeBody menolak kolom yang tidak dikenal, supaya klien lama yang masih
 // mengirim "price" mendapat error yang jelas, bukan order dengan harga 0.
+// Isinya dibaca utuh dulu, supaya isi yang terlalu besar ditolak walaupun JSON
+// di depannya sah.
 func decodeBody(w http.ResponseWriter, r *http.Request, into any) bool {
-	decoder := json.NewDecoder(r.Body)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		writeError(w, http.StatusRequestEntityTooLarge, "request body exceeds 16 KB")
+		return false
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid body: "+err.Error())
+		return false
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(into); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid body: "+err.Error())
@@ -197,7 +253,7 @@ func decodeBody(w http.ResponseWriter, r *http.Request, into any) bool {
 
 func (h *APIHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
@@ -210,22 +266,33 @@ func (h *APIHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.Username == "" || req.Password == "" {
-		http.Error(w, `{"error":"username and password required"}`, http.StatusBadRequest)
+	key := strings.ToLower(req.Username)
+	switch {
+	case !usernamePattern.MatchString(req.Username):
+		writeError(w, http.StatusBadRequest, "username must be 3-30 characters: letters, digits, dot, underscore, or hyphen")
+		return
+	case reservedUsername(key):
+		writeError(w, http.StatusBadRequest, "username is reserved")
+		return
+	case utf8.RuneCountInString(req.Password) < minPasswordLength || len(req.Password) > config.MaxPasswordBytes:
+		writeError(w, http.StatusBadRequest, "password must be at least 8 characters and at most 72 bytes")
+		return
+	}
+
+	// bcrypt lambat: dihitung sebelum mengambil lock, supaya pemrosesan event
+	// tidak ikut menunggu.
+	hash, err := h.hashPassword([]byte(req.Password))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to hash password")
 		return
 	}
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	if _, exists := h.dbUsers[req.Username]; exists {
-		http.Error(w, `{"error":"user already exists"}`, http.StatusBadRequest)
-		return
-	}
-
-	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
-	if err != nil {
-		http.Error(w, `{"error":"failed to hash password"}`, http.StatusInternalServerError)
+	// Diperiksa di bawah lock yang sama dengan penyimpanan.
+	if _, exists := h.dbUsers[key]; exists {
+		writeError(w, http.StatusBadRequest, "user already exists")
 		return
 	}
 
@@ -236,9 +303,9 @@ func (h *APIHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 		BalanceCents: 1_000_000, // Default initial cash balance of $10,000
 	}
 
-	h.dbUsers[req.Username] = user
+	h.dbUsers[key] = user
 	h.dbUsersByID[id] = user
-	h.userPasswords[req.Username] = string(hash)
+	h.userPasswords[key] = hash
 
 	balance := user.BalanceCents
 
@@ -256,7 +323,7 @@ func (h *APIHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 
 func (h *APIHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
@@ -269,30 +336,32 @@ func (h *APIHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	key := strings.ToLower(req.Username)
 	h.mu.RLock()
-	user, userExists := h.dbUsers[req.Username]
-	hash, hashExists := h.userPasswords[req.Username]
+	user, exists := h.dbUsers[key]
+	hash := h.userPasswords[key]
 	h.mu.RUnlock()
 
-	if !userExists || !hashExists {
-		http.Error(w, `{"error":"invalid credentials"}`, http.StatusUnauthorized)
+	// Selalu satu perbandingan bcrypt, ada atau tidak akunnya. Password di atas
+	// 72 byte ditolak, karena bcrypt hanya membandingkan 72 byte pertama.
+	usable := exists && len(req.Password) <= config.MaxPasswordBytes
+	if !usable {
+		hash = h.dummyHash
+	}
+	if err := h.comparePassword(hash, []byte(req.Password)); err != nil || !usable {
+		writeError(w, http.StatusUnauthorized, "invalid credentials")
 		return
 	}
 
-	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)); err != nil {
-		http.Error(w, `{"error":"invalid credentials"}`, http.StatusUnauthorized)
-		return
-	}
-
-	token, err := GenerateToken(user.ID, user.Username, h.bootID)
+	token, err := GenerateToken(h.jwtSecret, user.ID, user.Username, h.bootID)
 	if err != nil {
-		http.Error(w, `{"error":"failed to generate token"}`, http.StatusInternalServerError)
+		writeError(w, http.StatusInternalServerError, "failed to generate token")
 		return
 	}
 
 	current, ok := h.portfolioManager.GetUser(user.ID)
 	if !ok {
-		http.Error(w, `{"error":"user not found"}`, http.StatusInternalServerError)
+		writeError(w, http.StatusInternalServerError, "user not found")
 		return
 	}
 
@@ -310,7 +379,7 @@ func (h *APIHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 
 func (h *APIHandler) HandlePlaceOrder(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
@@ -358,7 +427,7 @@ func (h *APIHandler) HandlePlaceOrder(w http.ResponseWriter, r *http.Request) {
 
 func (h *APIHandler) HandleCancelOrder(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodDelete {
-		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
@@ -366,7 +435,7 @@ func (h *APIHandler) HandleCancelOrder(w http.ResponseWriter, r *http.Request) {
 	orderID := r.PathValue("id")
 
 	if symbol == "" || orderID == "" {
-		http.Error(w, `{"error":"symbol and order id parameters required"}`, http.StatusBadRequest)
+		writeError(w, http.StatusBadRequest, "symbol and order id parameters required")
 		return
 	}
 
@@ -378,7 +447,7 @@ func (h *APIHandler) HandleCancelOrder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !success {
-		http.Error(w, `{"error":"order not found or already executed/cancelled"}`, http.StatusNotFound)
+		writeError(w, http.StatusNotFound, "order not found or already executed/cancelled")
 		return
 	}
 
@@ -388,7 +457,7 @@ func (h *APIHandler) HandleCancelOrder(w http.ResponseWriter, r *http.Request) {
 
 func (h *APIHandler) HandleModifyOrder(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPut {
-		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
@@ -465,7 +534,7 @@ func (h *APIHandler) HandleGetOrderBook(w http.ResponseWriter, r *http.Request) 
 
 	snap, err := h.coordinator.GetSnapshot(symbol, depth)
 	if err != nil {
-		http.Error(w, fmt.Sprintf(`{"error":"%v"}`, err), http.StatusNotFound)
+		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
 
@@ -482,7 +551,7 @@ func (h *APIHandler) HandleGetTicker(w http.ResponseWriter, r *http.Request) {
 	symbol := r.PathValue("symbol")
 
 	if _, err := h.coordinator.GetSnapshot(symbol, 1); err != nil {
-		http.Error(w, fmt.Sprintf(`{"error":"%v"}`, err), http.StatusNotFound)
+		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
 
@@ -521,7 +590,7 @@ func (h *APIHandler) HandleGetPortfolio(w http.ResponseWriter, r *http.Request) 
 
 	account, err := h.portfolioManager.GetAccount(userInfo.UserID)
 	if err != nil {
-		http.Error(w, fmt.Sprintf(`{"error":"%v"}`, err), http.StatusInternalServerError)
+		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 

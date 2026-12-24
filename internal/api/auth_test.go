@@ -15,7 +15,7 @@ import (
 func boot() *APIHandler {
 	pm := risk.NewPortfolioManager()
 	coord, _ := matching.NewEngineCoordinator(nil, pm)
-	return NewAPIHandler(coord, pm)
+	return NewAPIHandler(coord, pm, testConfig())
 }
 
 // signUp mendaftar dan login, lalu mengembalikan token.

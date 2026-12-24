@@ -2,6 +2,7 @@ package websocket
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"sync"
@@ -19,14 +20,6 @@ const (
 	maxMessageSize = 512
 )
 
-var upgrader = websocket.Upgrader{
-	ReadBufferSize:  1024,
-	WriteBufferSize: 1024,
-	CheckOrigin: func(r *http.Request) bool {
-		return true // Allow all origins for the simulation
-	},
-}
-
 type Client struct {
 	Hub           *Hub
 	Conn          *websocket.Conn
@@ -37,8 +30,9 @@ type Client struct {
 }
 
 type WSMessage struct {
-	Action string `json:"action"` // "subscribe", "unsubscribe"
-	Topic  string `json:"topic"`
+	Action string `json:"action"` // "auth", "subscribe", "unsubscribe"
+	Topic  string `json:"topic,omitempty"`
+	Token  string `json:"token,omitempty"` // hanya untuk "auth"
 }
 
 func (c *Client) readPump() {
@@ -74,16 +68,30 @@ func (c *Client) readPump() {
 	}
 }
 
-func (c *Client) handleWSMessage(msg WSMessage) {
+// handleWSMessage mengembalikan false bila koneksinya harus ditutup.
+func (c *Client) handleWSMessage(msg WSMessage) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	switch msg.Action {
+	case "auth":
+		var userID int64
+		err := errNoAuth
+		if c.Hub.Authenticate != nil {
+			userID, err = c.Hub.Authenticate(msg.Token)
+		}
+		if err != nil {
+			// code dibaca web untuk berhenti menyambung ulang.
+			c.sendJSON(map[string]string{"status": "error", "code": "auth_failed", "message": "Invalid token"})
+			return false
+		}
+		c.UserID = userID
+		c.sendInfo("Authenticated")
 	case "subscribe":
 		// Check private channel authorization
 		if (msg.Topic == "user.orders" || msg.Topic == "user.positions") && c.UserID == 0 {
 			c.sendError("Unauthorized for private channel " + msg.Topic)
-			return
+			return true
 		}
 		c.Subscriptions[msg.Topic] = true
 		c.sendInfo("Subscribed to " + msg.Topic)
@@ -92,20 +100,19 @@ func (c *Client) handleWSMessage(msg WSMessage) {
 		delete(c.Subscriptions, msg.Topic)
 		c.sendInfo("Unsubscribed from " + msg.Topic)
 	}
+	return true
 }
 
 func (c *Client) sendError(errStr string) {
-	resp := map[string]interface{}{"status": "error", "message": errStr}
-	b, _ := json.Marshal(resp)
-	select {
-	case c.Send <- b:
-	default:
-	}
+	c.sendJSON(map[string]string{"status": "error", "message": errStr})
 }
 
 func (c *Client) sendInfo(infoStr string) {
-	resp := map[string]interface{}{"status": "ok", "message": infoStr}
-	b, _ := json.Marshal(resp)
+	c.sendJSON(map[string]string{"status": "ok", "message": infoStr})
+}
+
+func (c *Client) sendJSON(message any) {
+	b, _ := json.Marshal(message)
 	select {
 	case c.Send <- b:
 	default:
@@ -179,7 +186,14 @@ type Hub struct {
 	// Tickers memberi ticker terkini untuk klien yang baru berlangganan.
 	// Diisi sebelum Run.
 	Tickers func() []model.MarketTicker
+	// Authenticate memeriksa token dari pesan "auth". Diisi sebelum Run.
+	Authenticate func(token string) (int64, error)
+	// CheckOrigin memutuskan asal yang boleh menyambung. Bila nil, hanya asal
+	// yang sama dengan server.
+	CheckOrigin func(*http.Request) bool
 }
+
+var errNoAuth = errors.New("authentication is not configured")
 
 func NewHub() *Hub {
 	return &Hub{
@@ -199,15 +213,11 @@ func (h *Hub) Run() {
 			h.Clients[client] = true
 			h.mu.Unlock()
 		case client := <-h.Unregister:
-			h.mu.Lock()
-			if _, ok := h.Clients[client]; ok {
-				delete(h.Clients, client)
-				close(client.Send)
-			}
-			h.mu.Unlock()
+			h.remove(client)
 		case req := <-h.requests:
-			if h.Clients[req.client] {
-				req.client.handleWSMessage(req.msg)
+			if h.Clients[req.client] && !req.client.handleWSMessage(req.msg) {
+				// writePump mengirim sisa antrean, lalu menutup koneksi.
+				h.remove(req.client)
 			}
 		case event := <-h.Broadcast:
 			h.broadcastEvent(event)
@@ -215,8 +225,15 @@ func (h *Hub) Run() {
 	}
 }
 
-// Fix: compile error will happen on `close(c.Send)` since the variable name is `client`.
-// Let's make sure we close `client.Send` instead.
+// remove hanya dipanggil dari Run, satu-satunya yang menutup Send.
+func (h *Hub) remove(client *Client) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok := h.Clients[client]; ok {
+		delete(h.Clients, client)
+		close(client.Send)
+	}
+}
 
 func (h *Hub) broadcastEvent(event *matching.EngineEvent) {
 	h.mu.RLock()
@@ -293,8 +310,10 @@ func (h *Hub) broadcastEvent(event *matching.EngineEvent) {
 	}
 }
 
-// ServeWS upgrades the HTTP connection to a WebSocket connection and registers the client
-func ServeWS(hub *Hub, w http.ResponseWriter, r *http.Request, userID int64) {
+// ServeWS upgrades the HTTP connection to a WebSocket connection and registers the client.
+// Koneksi baru belum login: token dikirim sebagai pesan "auth", bukan di alamat.
+func ServeWS(hub *Hub, w http.ResponseWriter, r *http.Request) {
+	upgrader := websocket.Upgrader{ReadBufferSize: 1024, WriteBufferSize: 1024, CheckOrigin: hub.CheckOrigin}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		log.Printf("failed to upgrade WS connection: %v", err)
@@ -305,7 +324,6 @@ func ServeWS(hub *Hub, w http.ResponseWriter, r *http.Request, userID int64) {
 		Hub:           hub,
 		Conn:          conn,
 		Send:          make(chan []byte, 256),
-		UserID:        userID,
 		Subscriptions: make(map[string]bool),
 	}
 

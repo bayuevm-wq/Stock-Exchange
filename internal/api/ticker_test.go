@@ -30,7 +30,7 @@ func getTicker(t *testing.T, h *APIHandler) map[string]any {
 func TestTickerComesFromTrades(t *testing.T) {
 	pm := risk.NewPortfolioManager()
 	coord, events := matching.NewEngineCoordinator([]string{"AAPL"}, pm)
-	h := NewAPIHandler(coord, pm)
+	h := NewAPIHandler(coord, pm, testConfig())
 	// Dua pengguna: order yang bertemu order sendiri dibatalkan.
 	for _, id := range []int64{2, 3} {
 		pm.AddUser(&model.User{ID: id, BalanceCents: 1_000_000})

@@ -14,7 +14,7 @@ func newExchange(t *testing.T) (*APIHandler, *risk.PortfolioManager) {
 	t.Helper()
 	pm := risk.NewPortfolioManager()
 	coord, events := matching.NewEngineCoordinator([]string{"AAPL"}, pm)
-	h := NewAPIHandler(coord, pm)
+	h := NewAPIHandler(coord, pm, testConfig())
 	h.StartEventConsumer(events)
 	coord.Start()
 	t.Cleanup(coord.Stop)
