@@ -40,6 +40,7 @@ func main() {
 
 	// WebSocket Hub
 	hub := websocket.NewHub()
+	hub.Symbols = symbols
 
 	// API Gateway handler
 	apiHandler := api.NewAPIHandler(coordinator, portfolioManager, cfg)

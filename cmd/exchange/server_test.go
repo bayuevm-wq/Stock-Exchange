@@ -30,6 +30,7 @@ func start(t *testing.T, tune func(*http.Server)) *httptest.Server {
 	coord, events := matching.NewEngineCoordinator([]string{"AAPL"}, pm)
 	apiHandler := api.NewAPIHandler(coord, pm, cfg)
 	hub := websocket.NewHub()
+	hub.Symbols = []string{"AAPL"}
 	apiHandler.Publish = func(event *matching.EngineEvent) { hub.Broadcast <- event }
 	connectHub(hub, apiHandler, cfg)
 	go hub.Run()

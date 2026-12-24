@@ -48,23 +48,32 @@ func (c *Client) readPump() {
 		return nil
 	})
 
+	limit := newGuard()
 	for {
 		_, message, err := c.Conn.ReadMessage()
 		if err != nil {
 			if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
 				log.Printf("error: %v", err)
 			}
-			break
+			return
 		}
 
+		// Pesan di atas batas laju atau yang rusak tidak diteruskan ke hub.
 		var wsMsg WSMessage
-		if err := json.Unmarshal(message, &wsMsg); err != nil {
-			log.Printf("invalid json message received: %v", err)
-			continue
+		forward := limit.allow() && json.Unmarshal(message, &wsMsg) == nil
+		if !forward || !c.Hub.known(wsMsg) {
+			if limit.strike() {
+				log.Printf("websocket: koneksi %s ditutup, terlalu banyak pelanggaran", c.Conn.RemoteAddr())
+				c.Conn.WriteControl(websocket.CloseMessage,
+					websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "too many invalid messages"),
+					time.Now().Add(writeWait))
+				return
+			}
 		}
-
-		// Diproses goroutine hub, satu-satunya yang boleh menutup Send.
-		c.Hub.requests <- request{client: c, msg: wsMsg}
+		if forward {
+			// Diproses goroutine hub, satu-satunya yang boleh menutup Send.
+			c.Hub.requests <- request{client: c, msg: wsMsg}
+		}
 	}
 }
 
@@ -72,6 +81,11 @@ func (c *Client) readPump() {
 func (c *Client) handleWSMessage(msg WSMessage) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	if !c.Hub.known(msg) {
+		c.sendError("Unknown action or topic")
+		return true
+	}
 
 	switch msg.Action {
 	case "auth":
@@ -191,6 +205,8 @@ type Hub struct {
 	// CheckOrigin memutuskan asal yang boleh menyambung. Bila nil, hanya asal
 	// yang sama dengan server.
 	CheckOrigin func(*http.Request) bool
+	// Symbols adalah saham yang topiknya boleh dilanggani. Diisi sebelum Run.
+	Symbols []string
 }
 
 var errNoAuth = errors.New("authentication is not configured")
