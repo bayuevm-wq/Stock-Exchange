@@ -12,6 +12,13 @@ import (
 	"github.com/antigravity/exchange/internal/risk"
 )
 
+// botSymbol: order dilacak per bot dan per saham, supaya pembatalan di satu
+// saham tidak melupakan order saham lain.
+type botSymbol struct {
+	userID int64
+	symbol string
+}
+
 type Simulator struct {
 	coordinator *matching.EngineCoordinator
 	portfolio   *risk.PortfolioManager
@@ -24,7 +31,7 @@ type Simulator struct {
 	botUsers []*model.User
 
 	// Order tracking for cancellations
-	botOrders  map[int64][]string // UserID -> OrderIDs
+	botOrders  map[botSymbol][]string // order yang mungkin masih menunggu di book
 	orderMu    sync.Mutex
 	orderIDGen int64
 }
@@ -35,7 +42,7 @@ func NewSimulator(coord *matching.EngineCoordinator, pm *risk.PortfolioManager, 
 		portfolio:   pm,
 		symbols:     symbols,
 		stopChan:    make(chan struct{}),
-		botOrders:   make(map[int64][]string),
+		botOrders:   make(map[botSymbol][]string),
 	}
 
 	// Register 5 simulation bots with huge balances
@@ -131,16 +138,18 @@ func (s *Simulator) seedInitialLiquidity() {
 	}
 }
 
-func (s *Simulator) trackOrder(userID int64, orderID string) {
+func (s *Simulator) trackOrder(userID int64, symbol, orderID string) {
 	s.orderMu.Lock()
 	defer s.orderMu.Unlock()
-	s.botOrders[userID] = append(s.botOrders[userID], orderID)
+	key := botSymbol{userID, symbol}
+	s.botOrders[key] = append(s.botOrders[key], orderID)
 }
 
 func (s *Simulator) clearBotOrders(userID int64, symbol string) {
 	s.orderMu.Lock()
-	orders := s.botOrders[userID]
-	s.botOrders[userID] = nil
+	key := botSymbol{userID, symbol}
+	orders := s.botOrders[key]
+	delete(s.botOrders, key)
 	s.orderMu.Unlock()
 
 	for _, orderID := range orders {
@@ -196,7 +205,7 @@ func (s *Simulator) marketMakerStep(symbol string) {
 
 		// Place bids (bot1)
 		bidID := fmt.Sprintf("SIM-MM-B-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol)
-		s.trackOrder(bot1.ID, bidID)
+		s.trackOrder(bot1.ID, symbol, bidID)
 		s.coordinator.PlaceOrder(&model.Order{
 			ID:        bidID,
 			UserID:    bot1.ID,
@@ -210,7 +219,7 @@ func (s *Simulator) marketMakerStep(symbol string) {
 
 		// Place asks (bot2)
 		askID := fmt.Sprintf("SIM-MM-S-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol)
-		s.trackOrder(bot2.ID, askID)
+		s.trackOrder(bot2.ID, symbol, askID)
 		s.coordinator.PlaceOrder(&model.Order{
 			ID:        askID,
 			UserID:    bot2.ID,
@@ -286,6 +295,9 @@ func (s *Simulator) runTrendFollowerBot(symbol string) {
 func (s *Simulator) trendStep(symbol string, prevPrice *float64) {
 	bot := s.botUsers[3] // Trend follower bot
 
+	// Batalkan sisa order langkah sebelumnya.
+	s.clearBotOrders(bot.ID, symbol)
+
 	snap, err := s.coordinator.GetSnapshot(symbol, 1)
 	if err != nil || len(snap.Bids) == 0 || len(snap.Asks) == 0 {
 		return
@@ -314,6 +326,7 @@ func (s *Simulator) trendStep(symbol string, prevPrice *float64) {
 	}
 
 	orderID := fmt.Sprintf("SIM-TREND-%d-%s", atomic.AddInt64(&s.orderIDGen, 1), symbol)
+	s.trackOrder(bot.ID, symbol, orderID)
 	s.coordinator.PlaceOrder(&model.Order{
 		ID:        orderID,
 		UserID:    bot.ID,
