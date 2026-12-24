@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   exchange-service:
     build:
@@ -13,40 +11,32 @@ services:
       - JWT_SECRET=${JWT_SECRET:?JWT_SECRET belum diisi. Salin .env.example menjadi .env lalu isi dengan nilai acak, lihat README}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
       - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-}
-      - DB_HOST=postgres
-      - DB_PORT=5432
-      - DB_USER=postgres
-      - DB_PASSWORD=postgres
-      - DB_NAME=exchange
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
+      # Password lewat PGPASSWORD, jadi tidak perlu di-encode di alamat.
+      - DATABASE_URL=postgres://postgres@postgres:5432/exchange?sslmode=disable
+      - PGPASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD belum diisi. Tulis di .env, lihat .env.example}
       - SIMULATION_ENABLED=true
     depends_on:
-      - postgres
-      - redis
+      postgres:
+        condition: service_healthy
+    # Waktu untuk menghabiskan antrean tulis saat dimatikan.
+    stop_grace_period: 20s
     networks:
       - exchange-network
 
+  # Portnya sengaja tidak dibuka ke luar jaringan Compose.
   postgres:
     image: postgres:16-alpine
-    ports:
-      - "5432:5432"
     environment:
-      - POSTGRES_USER=postgres
-      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD belum diisi. Tulis di .env, lihat .env.example}
       - POSTGRES_DB=exchange
+    healthcheck:
+      # Lewat TCP: server sementara saat inisialisasi hanya membuka socket.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "exchange"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
     volumes:
-      - postgres-data:/var/lib/postgresql/data
-      - ./internal/db/schema.sql:/docker-entrypoint-initdb.d/schema.sql
-    networks:
-      - exchange-network
-
-  redis:
-    image: redis:7-alpine
-    ports:
-      - "6379:6379"
-    volumes:
-      - redis-data:/data
+      - exchange-data:/var/lib/postgresql/data
     networks:
       - exchange-network
 
@@ -73,5 +63,5 @@ networks:
     driver: bridge
 
 volumes:
-  postgres-data:
-  redis-data:
+  # Nama baru: volume lama berisi tabel dari schema.sql yang sudah dihapus.
+  exchange-data:
