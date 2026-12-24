@@ -516,13 +516,3 @@ func (h *APIHandler) HandleGetLeaderboard(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(leaderboard)
 }
-
-// ----------------------------------------------------------------------------
-// ADMIN & SIMULATION CONTROLS
-// ----------------------------------------------------------------------------
-
-func (h *APIHandler) HandleAdminControl(w http.ResponseWriter, r *http.Request) {
-	// Simple control endpoint
-	w.Header().Set("Content-Type", "application/json")
-	w.Write([]byte(`{"status":"success","message":"exchange online"}`))
-}

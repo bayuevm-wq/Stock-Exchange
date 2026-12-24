@@ -109,9 +109,8 @@ func main() {
 	tradingMux.HandleFunc("GET /api/orders/history", apiHandler.HandleGetOrderHistory)
 	tradingMux.HandleFunc("GET /api/portfolio", apiHandler.HandleGetPortfolio)
 
-	// Admin and Leaderboard
+	// Leaderboard
 	mux.HandleFunc("GET /api/leaderboard", apiHandler.HandleGetLeaderboard)
-	mux.HandleFunc("POST /api/admin/control", apiHandler.HandleAdminControl)
 
 	// Mount authenticated routes under JWTMiddleware
 	mux.Handle("/api/orders", apiHandler.AuthMiddleware(tradingMux))
