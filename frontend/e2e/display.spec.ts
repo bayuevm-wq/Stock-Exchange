@@ -6,7 +6,8 @@ async function fakePortfolio(page: Page, balance: number, unrealized: number, re
   await page.route('**/api/portfolio', route => route.fulfill({
     json: {
       balance_cents: balance,
-      positions: [{ symbol: 'AAPL', quantity: 10, cost_basis_cents: 1_750_000,
+      reserved_cents: 0,
+      positions: [{ symbol: 'AAPL', quantity: 10, reserved_quantity: 0, cost_basis_cents: 1_750_000,
         unrealized_pnl_cents: unrealized, realized_pnl_cents: realized }],
     },
   }));
@@ -67,7 +68,7 @@ for (const width of [1280, 1440]) {
     await registerAndLogin(page);
     await expect(card(page, 'Available Cash')).toHaveText('$12,345,678.90');
 
-    for (const title of ['Net Asset Value (Equity)', 'Available Cash', 'Unrealized P&L', 'Realized P&L']) {
+    for (const title of ['Net Asset Value (Equity)', 'Available Cash', 'Reserved Cash', 'Unrealized P&L', 'Realized P&L']) {
       const box = await card(page, title).evaluate(el => ({
         overflow: el.scrollWidth - el.clientWidth,
         lines: Math.round(el.clientHeight / parseFloat(getComputedStyle(el).lineHeight)),
@@ -127,4 +128,41 @@ test('form mengirim sen bulat dan tombol persen membulatkan ke bawah', async ({ 
   expect((await sent).postDataJSON()).toEqual(
     { symbol: 'AAPL', side: 'BUY', type: 'LIMIT', price_cents: 115, quantity: 2173, stop_price_cents: 0 });
   await expect(page.getByText('Order submitted')).toBeVisible();
+});
+
+test('dana terkunci terpisah, persen memakai yang bisa dipakai, posisi kosong tersembunyi', async ({ page, backend }) => {
+  void backend;
+  const position = (symbol: string, quantity: number, reserved: number, realized: number) => ({
+    symbol, quantity, reserved_quantity: reserved, cost_basis_cents: quantity * 100,
+    unrealized_pnl_cents: 0, realized_pnl_cents: realized,
+  });
+  await page.route('**/api/portfolio', route => route.fulfill({
+    json: {
+      balance_cents: 1_000_000, reserved_cents: 750_000,
+      positions: [position('AAPL', 10, 4, 100), position('MSFT', 0, 0, 500)],
+    },
+  }));
+  await registerAndLogin(page);
+
+  await expect(card(page, 'Available Cash')).toHaveText('$2,500.00');
+  await expect(card(page, 'Reserved Cash')).toHaveText('$7,500.00');
+  // Laba posisi yang sudah habis tetap dihitung.
+  await expect(card(page, 'Realized P&L')).toHaveText('$6.00');
+  await expect(page.getByRole('row', { name: /^AAPL 10 4 / })).toBeVisible();
+  await expect(page.getByRole('row', { name: /^MSFT/ })).toHaveCount(0);
+  await expect(page.getByText('Open Positions (1)')).toBeVisible();
+
+  const value = (label: string) => page.getByText(label, { exact: true }).locator('+ span');
+  await expect(value('Available Balance:')).toHaveText('$2,500.00');
+  await expect(value('Reserved in Orders:')).toHaveText('$7,500.00');
+  await expect(value('Sellable AAPL:')).toHaveText('6 Shares');
+  await expect(value('Locked AAPL:')).toHaveText('4 Shares');
+
+  const quantity = page.locator('form input[step="1"]');
+  await page.locator('form input[step="0.01"]').fill('10');
+  await page.getByRole('button', { name: '100%' }).click();
+  await expect(quantity).toHaveValue('250'); // $2.500 / $10
+  await page.getByRole('button', { name: 'SELL', exact: true }).click();
+  await page.getByRole('button', { name: '100%' }).click();
+  await expect(quantity).toHaveValue('6');
 });

@@ -3,12 +3,13 @@ import type { FormEvent } from 'react';
 import { UNREACHABLE, request } from '../lib/api';
 import { refreshAccount } from '../lib/data';
 import { NO_DATA } from '../lib/format';
-import { centsToInput, money, parseCents, parseShares, sharesAffordable, sharesOwned } from '../lib/money';
-import { useTradingStore } from '../store/useTradingStore';
+import { centsToInput, marketBuyLimit, money, parseCents, parseShares, sharesAffordable, sharesOwned } from '../lib/money';
+import { availableCash, useTradingStore } from '../store/useTradingStore';
 import { ArrowRightLeft, ShieldAlert, CheckCircle } from 'lucide-react';
 
 export function TradeForm() {
-  const { selectedSymbol, balance, positions, orderBook } = useTradingStore();
+  const { selectedSymbol, balance, reserved, positions, orderBook } = useTradingStore();
+  const available = availableCash({ balance, reserved });
 
   const [side, setSide] = useState<'BUY' | 'SELL'>('BUY');
   const [type, setType] = useState<'LIMIT' | 'MARKET' | 'STOP'>('LIMIT');
@@ -23,10 +24,15 @@ export function TradeForm() {
   const [loading, setLoading] = useState(false);
 
   // Data yang belum ada bernilai null, bukan nol.
-  const positionQty = positions && (positions.find(p => p.symbol === selectedSymbol)?.quantity ?? 0);
+  const position = positions?.find(p => p.symbol === selectedSymbol);
+  const lockedQty = positions && (position?.reserved_quantity ?? 0);
+  // Lembar yang bisa dijual: milik sendiri dikurangi yang terkunci.
+  const sellableQty = positions && (position ? position.quantity - position.reserved_quantity : 0);
   const bestOpposite = (side === 'BUY' ? orderBook?.asks : orderBook?.bids)?.[0]?.price_cents;
-  // Harga untuk memperkirakan biaya: isian pengguna, atau harga terbaik untuk MARKET.
-  const referencePrice = type === 'MARKET' ? bestOpposite ?? null : parseCents(price) || null;
+  // Harga untuk memperkirakan biaya: isian pengguna, atau untuk MARKET harga
+  // terbaik. Beli MARKET mengunci batas 5% di atasnya.
+  const marketPrice = bestOpposite === undefined ? null : side === 'BUY' ? marketBuyLimit(bestOpposite) : bestOpposite;
+  const referencePrice = type === 'MARKET' ? marketPrice : parseCents(price) || null;
 
   // Event listener to prefill trade price from OrderBook click
   useEffect(() => {
@@ -45,13 +51,13 @@ export function TradeForm() {
   // Handle Percentage Sliders click
   const handlePercentClick = (percent: number) => {
     if (side === 'BUY') {
-      // Size = (Balance * %) / Price
-      if (balance && referencePrice) {
-        setQuantity(String(sharesAffordable(balance, percent, referencePrice)));
+      // Size = (Available * %) / Price
+      if (available && referencePrice) {
+        setQuantity(String(sharesAffordable(available, percent, referencePrice)));
       }
-    } else if (positionQty) {
-      // Size = Position * %
-      setQuantity(String(sharesOwned(positionQty, percent)));
+    } else if (sellableQty) {
+      // Size = Sellable * %
+      setQuantity(String(sharesOwned(sellableQty, percent)));
     }
   };
 
@@ -84,13 +90,13 @@ export function TradeForm() {
     // Client-side risk checks, hanya bila datanya sudah ada; server tetap memeriksa.
     if (side === 'BUY') {
       const estimate = referencePrice === null ? null : referencePrice * orderQty;
-      if (estimate !== null && balance !== null && balance < estimate) {
-        setError(`Insufficient cash balance (${money(balance)}). Estimated cost: ${money(estimate)}`);
+      if (estimate !== null && available !== null && available < estimate) {
+        setError(`Insufficient available cash (${money(available)}). Estimated cost: ${money(estimate)}`);
         setLoading(false);
         return;
       }
-    } else if (positionQty !== null && positionQty < orderQty) {
-      setError(`Insufficient position quantity. You own ${positionQty} shares, but want to sell ${orderQty}.`);
+    } else if (sellableQty !== null && sellableQty < orderQty) {
+      setError(`Insufficient position quantity. You can sell ${sellableQty} shares, but want to sell ${orderQty}.`);
       setLoading(false);
       return;
     }
@@ -263,13 +269,25 @@ export function TradeForm() {
           <div className="flex justify-between text-gray-500">
             <span>Available Balance:</span>
             <span className="font-semibold text-white font-mono">
-              {money(balance)}
+              {money(available)}
             </span>
           </div>
           <div className="flex justify-between text-gray-500">
-            <span>Owned {selectedSymbol}:</span>
+            <span>Reserved in Orders:</span>
             <span className="font-semibold text-white font-mono">
-              {positionQty === null ? NO_DATA : `${positionQty} Shares`}
+              {money(reserved)}
+            </span>
+          </div>
+          <div className="flex justify-between text-gray-500">
+            <span>Sellable {selectedSymbol}:</span>
+            <span className="font-semibold text-white font-mono">
+              {sellableQty === null ? NO_DATA : `${sellableQty} Shares`}
+            </span>
+          </div>
+          <div className="flex justify-between text-gray-500">
+            <span>Locked {selectedSymbol}:</span>
+            <span className="font-semibold text-white font-mono">
+              {lockedQty === null ? NO_DATA : `${lockedQty} Shares`}
             </span>
           </div>
           {type !== 'MARKET' && (

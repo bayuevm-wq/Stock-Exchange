@@ -74,7 +74,7 @@ test('banyak pesan user.orders digabung dan keadaan terakhir dimuat', async ({ p
     requests++;
     const current = balance;
     await new Promise(r => setTimeout(r, 400)); // balasan lambat
-    await route.fulfill({ json: { balance_cents: current, positions: [], total_equity_cents: current, realized_pnl_cents: 0, unrealized_pnl_cents: 0 } });
+    await route.fulfill({ json: { balance_cents: current, reserved_cents: 0, positions: [], total_equity_cents: current, realized_pnl_cents: 0, unrealized_pnl_cents: 0 } });
   });
   await registerAndLogin(page);
   await expect(page.getByText('$1,111.00').first()).toBeVisible();
@@ -97,11 +97,24 @@ test('daftar transaksi panjang menggulir di dalam panelnya', async ({ page, back
   await fakeFeed(page);
   const trades = Array.from({ length: 100 }, (_, i) => ({
     id: `T${i}`, symbol: 'AAPL', price_cents: 10000, quantity: 1, executed_at: new Date(Date.now() - i).toISOString(),
-    buyer_order_id: `B${i}`, seller_order_id: `S${i}`,
   }));
   await page.route('**/api/market/trades/AAPL', route => route.fulfill({ json: trades }));
   await registerAndLogin(page);
   const panel = page.getByText('Recent Trades (AAPL)').locator('..');
   await expect.poll(() => panel.getByText('$100.00').count()).toBe(100);
   expect((await panel.boundingBox())!.height).toBeLessThan(700);
+});
+
+// Umpan tiruan, supaya kedua sisi pasti penuh (8 ask dan 8 bid).
+test('order book terlihat di layar tanpa menggulir', async ({ page, backend }) => {
+  void backend;
+  const feed = await fakeFeed(page);
+  await registerAndLogin(page);
+  await expect.poll(() => feed.sent.length).toBeGreaterThan(0);
+  feed.sockets.at(-1)!.send(book('AAPL', 100));
+  const levels = bookPanel(page, 'AAPL').locator('button');
+  await expect(levels).toHaveCount(16);
+  for (const level of await levels.all()) {
+    await expect(level).toBeInViewport({ timeout: 1000 });
+  }
 });

@@ -3,11 +3,11 @@ import { request } from '../lib/api';
 import { refreshAccount } from '../lib/data';
 import { NO_DATA } from '../lib/format';
 import { money } from '../lib/money';
-import { useTradingStore } from '../store/useTradingStore';
+import { availableCash, useTradingStore } from '../store/useTradingStore';
 import { ShieldAlert, TrendingUp, TrendingDown, Trash2, Clock, CheckSquare } from 'lucide-react';
 
 export function Portfolio() {
-  const { token, balance, positions, openOrders, orderHistory } = useTradingStore();
+  const { token, balance, reserved, positions, openOrders, orderHistory } = useTradingStore();
 
   const [activeTab, setActiveTab] = useState<'positions' | 'orders' | 'history'>('positions');
 
@@ -30,6 +30,8 @@ export function Portfolio() {
   const sum = (value: (p: NonNullable<typeof positions>[number]) => number) =>
     positions && positions.reduce((total, p) => total + value(p), 0);
 
+  // Posisi yang sudah habis terjual tidak ditampilkan, tetapi labanya tetap dijumlah.
+  const held = positions && positions.filter(p => p.quantity > 0);
   const portfolioVal = sum(marketValue);
   const totalRealizedPnL = sum(p => p.realized_pnl_cents);
   const totalUnrealizedPnL = sum(p => p.unrealized_pnl_cents);
@@ -56,7 +58,15 @@ export function Portfolio() {
         <div className="bg-trading-darkBg border border-trading-border rounded-xl p-4">
           <div className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider mb-1.5">Available Cash</div>
           <div className="text-xl font-bold font-mono whitespace-nowrap text-white">
-            {money(balance)}
+            {money(availableCash({ balance, reserved }))}
+          </div>
+        </div>
+
+        {/* Cash locked by open buy orders */}
+        <div className="bg-trading-darkBg border border-trading-border rounded-xl p-4">
+          <div className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider mb-1.5">Reserved Cash</div>
+          <div className="text-xl font-bold font-mono whitespace-nowrap text-white">
+            {money(reserved)}
           </div>
         </div>
 
@@ -86,7 +96,7 @@ export function Portfolio() {
             activeTab === 'positions' ? 'text-white' : 'text-gray-500 hover:text-gray-300'
           }`}
         >
-          <span>Open Positions{count(positions)}</span>
+          <span>Open Positions{count(held)}</span>
           {activeTab === 'positions' && <div className="absolute bottom-0 inset-x-0 h-0.5 bg-trading-green"></div>}
         </button>
 
@@ -119,6 +129,7 @@ export function Portfolio() {
               <tr className="text-gray-500 font-semibold border-b border-trading-border pb-2.5">
                 <th className="py-2.5">Symbol</th>
                 <th>Quantity</th>
+                <th>Locked</th>
                 <th>Avg. Price</th>
                 <th>Market Value</th>
                 <th>Unrealized P&L</th>
@@ -126,14 +137,14 @@ export function Portfolio() {
               </tr>
             </thead>
             <tbody className="divide-y divide-trading-border font-mono">
-              {!positions?.length ? (
+              {!held?.length ? (
                 <tr>
-                  <td colSpan={6} className="text-center py-8 text-gray-500 font-sans">
-                    {emptyText(positions, 'No active stock positions. Go place a trade to get started!')}
+                  <td colSpan={7} className="text-center py-8 text-gray-500 font-sans">
+                    {emptyText(held, 'No active stock positions. Go place a trade to get started!')}
                   </td>
                 </tr>
               ) : (
-                positions.map((pos) => {
+                held.map((pos) => {
                   // Server menyimpan total biaya; rata-ratanya hanya untuk ditampilkan.
                   const avgPrice = pos.quantity ? pos.cost_basis_cents / pos.quantity : 0;
                   const value = marketValue(pos);
@@ -143,6 +154,7 @@ export function Portfolio() {
                     <tr key={pos.symbol} className="hover:bg-trading-darkBg hover:bg-opacity-25 transition-colors">
                       <td className="py-3.5 font-bold font-sans text-sm">{pos.symbol}</td>
                       <td>{pos.quantity}</td>
+                      <td>{pos.reserved_quantity}</td>
                       <td>{money(avgPrice)}</td>
                       <td>{money(value)}</td>
                       <td className={posPositive ? 'text-trading-green' : 'text-trading-red'}>

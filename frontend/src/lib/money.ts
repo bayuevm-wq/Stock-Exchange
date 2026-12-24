@@ -23,6 +23,10 @@ export function parseShares(text: string): number | null {
 export const sharesAffordable = (balanceCents: number, percent: number, priceCents: number) =>
   Math.max(0, Math.floor((balanceCents * percent) / (priceCents * 100)));
 
+// Batas harga order MARKET beli, sama dengan server: ask terbaik ditambah 5%,
+// dibulatkan ke atas.
+export const marketBuyLimit = (bestAskCents: number) => Math.ceil((bestAskCents * 105) / 100);
+
 export const sharesOwned = (shares: number, percent: number) => Math.floor((shares * percent) / 100);
 
 function split(cents: number) {
