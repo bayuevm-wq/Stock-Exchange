@@ -9,8 +9,19 @@ import (
 	"testing"
 )
 
+// env mengisi DATABASE_URL tiruan bila tes tidak mengisinya sendiri.
 func env(values map[string]string) func(string) string {
+	if _, set := values["DATABASE_URL"]; !set {
+		values["DATABASE_URL"] = "postgres://localhost/tiruan"
+	}
 	return func(name string) string { return values[name] }
+}
+
+func TestDatabaseURLRequired(t *testing.T) {
+	_, err := Load(env(map[string]string{"JWT_SECRET": randomSecret(), "DATABASE_URL": ""}))
+	if err == nil || !strings.Contains(err.Error(), "DATABASE_URL belum diisi") {
+		t.Fatalf("tanpa DATABASE_URL: %v", err)
+	}
 }
 
 func randomSecret() string { return rand.Text() + rand.Text() }

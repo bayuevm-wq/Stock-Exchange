@@ -47,7 +47,7 @@ func TestTokenMustMatchExistingAccount(t *testing.T) {
 		t.Fatalf("token yang sah ditolak: %d", code)
 	}
 
-	// Setelah restart ID mulai dari 1001 lagi.
+	// Server dengan data lain: akunnya tidak ada, atau ID-nya milik orang lain.
 	after := boot()
 	if code := status(after, budi); code != http.StatusUnauthorized {
 		t.Errorf("akun belum ada: %d, seharusnya 401", code)
@@ -55,12 +55,5 @@ func TestTokenMustMatchExistingAccount(t *testing.T) {
 	signUp(t, after, "siti")
 	if code := status(after, budi); code != http.StatusUnauthorized {
 		t.Errorf("ID dipakai orang lain: %d, seharusnya 401", code)
-	}
-
-	// ID dan username sama persis, tetapi akunnya akun baru.
-	again := boot()
-	signUp(t, again, "budi")
-	if code := status(again, budi); code != http.StatusUnauthorized {
-		t.Errorf("token dari proses sebelumnya: %d, seharusnya 401", code)
 	}
 }

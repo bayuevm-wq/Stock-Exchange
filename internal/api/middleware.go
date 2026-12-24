@@ -18,9 +18,6 @@ import (
 type Claims struct {
 	UserID   int64  `json:"user_id"`
 	Username string `json:"username"`
-	// BootID acak per proses server. Akun hanya ada di memori, jadi token dari
-	// proses sebelumnya tidak boleh berlaku.
-	BootID string `json:"boot_id"`
 	jwt.RegisteredClaims
 }
 
@@ -34,12 +31,11 @@ type UserInfo struct {
 }
 
 // GenerateToken creates a JWT token for a user
-func GenerateToken(key []byte, userID int64, username, bootID string) (string, error) {
+func GenerateToken(key []byte, userID int64, username string) (string, error) {
 	expirationTime := time.Now().Add(24 * time.Hour)
 	claims := &Claims{
 		UserID:   userID,
 		Username: username,
-		BootID:   bootID,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(expirationTime),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
@@ -71,7 +67,8 @@ func VerifyToken(key []byte, tokenStr string) (*Claims, error) {
 }
 
 // Authenticate memeriksa token dan memastikan akunnya memang ada: ID dan
-// username harus cocok, dan token harus dibuat oleh proses server ini.
+// username harus cocok. ID tidak pernah dipakai ulang, jadi token tetap berlaku
+// sesudah server menyala ulang.
 func (h *APIHandler) Authenticate(tokenStr string) (UserInfo, error) {
 	claims, err := VerifyToken(h.jwtSecret, tokenStr)
 	if err != nil {
@@ -83,7 +80,7 @@ func (h *APIHandler) Authenticate(tokenStr string) (UserInfo, error) {
 	h.mu.RUnlock()
 
 	// ID dan Username tidak pernah diubah setelah akun dibuat.
-	if claims.BootID != h.bootID || !exists || user.Username != claims.Username {
+	if !exists || user.Username != claims.Username {
 		return UserInfo{}, errors.New("account no longer exists")
 	}
 	return UserInfo{UserID: claims.UserID, Username: claims.Username}, nil

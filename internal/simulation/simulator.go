@@ -131,6 +131,9 @@ type Simulator struct {
 	pullRest  map[string]int64 // sisa tarikan yang belum genap 1 sen
 	refMu     sync.Mutex
 
+	// Paused true menghentikan order bot sementara. Diisi sebelum Start.
+	Paused func() bool
+
 	// intN mengembalikan bilangan acak 0..n-1. Tes menggantinya dengan sumber
 	// ber-seed; bawaannya aman dipanggil dari banyak goroutine.
 	intN func(n int64) int64
@@ -149,13 +152,8 @@ func NewSimulator(coord *matching.EngineCoordinator, pm *risk.PortfolioManager, 
 	}
 
 	// Bot mengikuti aturan risiko yang sama, jadi perlu modal uang dan saham.
-	for i := range botCount {
-		bot := &model.User{
-			ID:           int64(200 + i),
-			Username:     fmt.Sprintf("sim_bot_%d", i),
-			BalanceCents: botCashCents,
-			IsBot:        true,
-		}
+	for _, user := range Bots() {
+		bot := &user
 		pm.AddUser(bot)
 		for _, symbol := range symbols {
 			pm.GrantShares(bot.ID, symbol, botShares, botShares*startPrice(symbol))
@@ -165,6 +163,31 @@ func NewSimulator(coord *matching.EngineCoordinator, pm *risk.PortfolioManager, 
 
 	return sim
 }
+
+// Bots adalah akun bot, dengan ID tetap di bawah ID pengguna.
+func Bots() []model.User {
+	bots := make([]model.User, botCount)
+	for i := range bots {
+		bots[i] = model.User{
+			ID:           int64(200 + i),
+			Username:     fmt.Sprintf("sim_bot_%d", i),
+			BalanceCents: botCashCents,
+			IsBot:        true,
+		}
+	}
+	return bots
+}
+
+// SetReference memulai harga acuan sebuah saham dari harga terakhir tersimpan,
+// supaya nilai portofolio tidak meloncat sesudah menyala ulang. Dipanggil sebelum
+// Start.
+func (s *Simulator) SetReference(symbol string, priceCents int64) {
+	s.refMu.Lock()
+	defer s.refMu.Unlock()
+	s.reference[symbol] = priceCents
+}
+
+func (s *Simulator) paused() bool { return s.Paused != nil && s.Paused() }
 
 func (s *Simulator) Start() {
 	s.running = true
@@ -196,7 +219,7 @@ func (s *Simulator) Stop() {
 
 func (s *Simulator) seedInitialLiquidity() {
 	for _, symbol := range s.symbols {
-		price := startPrice(symbol)
+		price := s.referencePrice(symbol)
 		bot := s.botUsers[botMaker].ID
 
 		// Dilacak, supaya langkah market maker pertama membersihkannya.
@@ -312,6 +335,9 @@ func (s *Simulator) runMarketMakerBot(symbol string) {
 // marketMakerStep mengganti order market maker di satu saham. Bid selalu di
 // bawah harga acuan dan ask di atasnya, jadi satu akun tidak bertemu sendiri.
 func (s *Simulator) marketMakerStep(symbol string) {
+	if s.paused() {
+		return
+	}
 	bot := s.botUsers[botMaker].ID
 
 	// Cancel old MM orders
@@ -340,6 +366,9 @@ func (s *Simulator) runNoiseTraderBot(symbol string) {
 }
 
 func (s *Simulator) noiseStep(symbol string) {
+	if s.paused() {
+		return
+	}
 	// Execute a random market buy or sell order
 	side := model.SideBuy
 	if s.intN(2) == 0 {
@@ -368,6 +397,9 @@ func (s *Simulator) runTrendFollowerBot(symbol string) {
 
 // trendStep mengikuti perubahan harga sejak langkah sebelumnya.
 func (s *Simulator) trendStep(symbol string, prevPrice *int64) {
+	if s.paused() {
+		return
+	}
 	bot := s.botUsers[botTrend]
 
 	// Batalkan sisa order langkah sebelumnya.
@@ -441,5 +473,8 @@ func (s *Simulator) rollShock() (string, model.Side, bool) {
 }
 
 func (s *Simulator) shockStep(symbol string, side model.Side) {
+	if s.paused() {
+		return
+	}
 	s.place(crand.Text(), s.botUsers[botShock].ID, symbol, side, 0, s.between(500, 1999))
 }

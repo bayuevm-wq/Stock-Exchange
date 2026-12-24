@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -44,6 +46,21 @@ func main() {
 
 	// API Gateway handler
 	apiHandler := api.NewAPIHandler(coordinator, portfolioManager, cfg)
+
+	// Database: server berhenti di sini kalau tidak bisa dihubungi atau sedang
+	// dipakai server lain.
+	db, saved, err := openDatabase(cfg.DatabaseURL, apiHandler)
+	if err != nil {
+		log.Fatalf("Server tidak dinyalakan: %v", err)
+	}
+	if err := restoreAccounts(saved, portfolioManager, apiHandler); err != nil {
+		log.Fatalf("Server tidak dinyalakan: data tersimpan tidak konsisten: %v", err)
+	}
+	writer := db.NewWriter(func(err error) { log.Fatalf("[DATABASE] server dimatikan: %v", err) })
+	portfolioManager.SetJournal(writer, saved.Seq)
+	var stopping atomic.Bool
+	ready := func() bool { return !stopping.Load() && writer.Healthy() }
+	apiHandler.Accounts, apiHandler.Ready = db, ready
 
 	// Siaran WebSocket boleh dibuang kalau antrean hub penuh.
 	apiHandler.Publish = func(event *matching.EngineEvent) {
@@ -84,6 +101,11 @@ func main() {
 
 	// 4. Start the Matching Engines
 	coordinator.Start()
+	writer.Start()
+	// Order aktif dipasang lagi sebelum bot dan permintaan apa pun.
+	if err := coordinator.Restore(saved.Active, saved.LastPrices); err != nil {
+		log.Fatalf("Server tidak dinyalakan: %v", err)
+	}
 	log.Println("Matching engines online.")
 
 	// 5. Start Market Simulator Bots
@@ -91,6 +113,10 @@ func main() {
 	simEnabled := os.Getenv("SIMULATION_ENABLED") != "false"
 	if simEnabled {
 		simulator = simulation.NewSimulator(coordinator, portfolioManager, symbols)
+		simulator.Paused = func() bool { return !ready() }
+		for symbol, price := range saved.LastPrices {
+			simulator.SetReference(symbol, price)
+		}
 		simulator.Start()
 		log.Println("Market simulator active with trading bots.")
 	}
@@ -103,7 +129,8 @@ func main() {
 	if port == "" {
 		port = "8080"
 	}
-	server := newServer(":"+port, handler)
+	// HOST kosong berarti semua antarmuka. Isi 127.0.0.1 untuk hanya komputer ini.
+	server := newServer(net.JoinHostPort(os.Getenv("HOST"), port), handler)
 
 	go func() {
 		log.Printf("REST and WebSocket Gateway running on port %s", port)
@@ -118,6 +145,9 @@ func main() {
 	<-stop
 
 	log.Println("Shutting down exchange services gracefully...")
+	// Urutannya: tolak order baru, hentikan bot, selesaikan permintaan yang
+	// sedang berjalan, habiskan antrean tulis, baru keluar.
+	stopping.Store(true)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -131,6 +161,14 @@ func main() {
 
 	log.Println("Stopping matching engines...")
 	coordinator.Stop()
+
+	log.Println("Saving remaining changes...")
+	flushCtx, cancelFlush := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelFlush()
+	if err := writer.Close(flushCtx); err != nil {
+		log.Fatalf("[DATABASE] %v", err)
+	}
+	db.Close()
 
 	log.Println("Exchange system offline.")
 }
