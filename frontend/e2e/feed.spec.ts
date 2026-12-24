@@ -1,0 +1,93 @@
+import type { Page, WebSocketRoute } from '@playwright/test';
+import { bookPanel, bookPrices, expect, registerAndLogin, test } from './fixtures';
+
+// WebSocket tiruan, supaya isi order book pasti.
+async function fakeFeed(page: Page) {
+  const feed = { sockets: [] as WebSocketRoute[], sent: [] as string[] };
+  await page.routeWebSocket(/\/ws(\?|$)/, ws => {
+    feed.sockets.push(ws);
+    ws.onMessage(m => feed.sent.push(String(m)));
+  });
+  return feed;
+}
+
+function book(symbol: string, mid: number) {
+  const level = (price: number) => ({ price, quantity: 1, orders_count: 1 });
+  return JSON.stringify({
+    topic: `market.orderbook:${symbol}`,
+    data: {
+      symbol,
+      bids: Array.from({ length: 10 }, (_, i) => level(mid - 1 - i)),
+      asks: Array.from({ length: 10 }, (_, i) => level(mid + 1 + i)),
+      timestamp: new Date().toISOString(),
+    },
+  });
+}
+
+test('ask terbaik ada di dekat spread', async ({ page, backend }) => {
+  void backend;
+  const feed = await fakeFeed(page);
+  await registerAndLogin(page);
+  await expect.poll(() => feed.sent.length).toBeGreaterThan(0);
+  feed.sockets.at(-1)!.send(book('AAPL', 100));
+
+  // Delapan ask termurah dari mahal ke murah, lalu delapan bid tertinggi.
+  await expect.poll(() => bookPrices(page, 'AAPL')).toEqual(
+    [108, 107, 106, 105, 104, 103, 102, 101, 99, 98, 97, 96, 95, 94, 93, 92]);
+  await expect(bookPanel(page, 'AAPL')).toContainText('Diff: $2.00');
+});
+
+test('pindah saham: berhenti berlangganan dan abaikan pesan lama', async ({ page, backend }) => {
+  void backend;
+  const feed = await fakeFeed(page);
+  await registerAndLogin(page);
+  await expect.poll(() => feed.sent.length).toBeGreaterThan(0);
+  await page.getByRole('button', { name: /^MSFT/ }).click();
+
+  await expect.poll(() => feed.sent.join()).toContain('"unsubscribe","topic":"market.orderbook:AAPL"');
+  expect(feed.sent.join()).toContain('"subscribe","topic":"market.orderbook:MSFT"');
+  feed.sockets.at(-1)!.send(book('MSFT', 415));
+  feed.sockets.at(-1)!.send(book('AAPL', 100));
+  await page.waitForTimeout(500);
+  const prices = await bookPrices(page, 'MSFT');
+  expect(prices.length).toBe(16);
+  expect(Math.min(...prices)).toBeGreaterThan(400);
+});
+
+test('logout tidak menyambung ulang WebSocket', async ({ page, backend }) => {
+  void backend;
+  const feed = await fakeFeed(page);
+  await registerAndLogin(page);
+  await expect.poll(() => feed.sent.length).toBeGreaterThan(0);
+  await page.getByTitle('Log Out').click();
+  const before = feed.sockets.length;
+  await page.waitForTimeout(3000);
+  expect(feed.sockets.length).toBe(before);
+});
+
+test('banyak pesan user.orders digabung dan keadaan terakhir dimuat', async ({ page, backend }) => {
+  void backend;
+  const feed = await fakeFeed(page);
+  let balance = 1111;
+  let requests = 0;
+  await page.route('**/api/portfolio', async route => {
+    requests++;
+    const current = balance;
+    await new Promise(r => setTimeout(r, 400)); // balasan lambat
+    await route.fulfill({ json: { balance: current, positions: [], total_equity: current, realized_pnl: 0, unrealized_pnl: 0 } });
+  });
+  await registerAndLogin(page);
+  await expect(page.getByText('$1,111.00').first()).toBeVisible();
+  await expect.poll(() => feed.sent.length).toBeGreaterThan(0);
+
+  const before = requests;
+  const notify = () => feed.sockets.at(-1)!.send(JSON.stringify({ topic: 'user.orders', data: {} }));
+  for (let i = 0; i < 50; i++) notify();
+  await page.waitForTimeout(500); // muat ulang pertama sedang berjalan
+  balance = 2222;
+  for (let i = 0; i < 50; i++) notify();
+
+  // Jauh lebih cepat daripada muat ulang berkala 5 detik.
+  await expect(page.getByText('$2,222.00').first()).toBeVisible({ timeout: 2000 });
+  expect(requests - before).toBeLessThanOrEqual(3);
+});
