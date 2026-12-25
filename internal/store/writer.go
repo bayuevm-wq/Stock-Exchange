@@ -37,6 +37,12 @@ type Writer struct {
 	pending []entry
 	prices  map[string]int64 // harga terakhir yang belum tersimpan
 	failed  bool             // penyimpanan terakhir gagal
+	// appended dan saved menghitung perubahan yang masuk dan yang tersimpan.
+	// progress ditutup lalu diganti tiap ada yang tersimpan.
+	appended, saved int64
+	progress        chan struct{}
+	// inflight adalah jumlah perubahan terdepan yang sedang disimpan.
+	inflight int
 
 	// save menyimpan satu potongan; tanpa potongan, hanya memeriksa koneksi.
 	save func(ctx context.Context, changes []model.Change, prices map[string]int64) error
@@ -54,13 +60,55 @@ func (s *Store) NewWriter(onStale func(error)) *Writer {
 
 func newWriter(save func(context.Context, []model.Change, map[string]int64) error, onStale func(error)) *Writer {
 	return &Writer{save: save, onStale: onStale, prices: map[string]int64{},
-		stop: make(chan struct{}), done: make(chan struct{})}
+		progress: make(chan struct{}), stop: make(chan struct{}), done: make(chan struct{})}
 }
 
 func (w *Writer) Append(change model.Change) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	// Transaksi antar-bot hanya membawa candle: digabung ke ekor antrean, supaya
+	// antrean tidak tumbuh per transaksi. Urutannya tetap, jadi candle tidak
+	// pernah tersimpan lebih dulu daripada transaksinya.
+	candleOnly := len(change.Orders) == 0 && len(change.Balances) == 0 && change.Trade == nil && len(change.Candles) > 0
+	if candleOnly && len(w.pending) > w.inflight {
+		tail := &w.pending[len(w.pending)-1].change
+		for _, candle := range change.Candles {
+			tail.Candles = mergeCandle(tail.Candles, candle)
+		}
+		return
+	}
 	w.pending = append(w.pending, entry{change, time.Now()})
+	w.appended++
+}
+
+// mergeCandle mengganti candle menit yang sama, atau menambahkannya.
+func mergeCandle(candles []model.Candlestick, next model.Candlestick) []model.Candlestick {
+	for i := range candles {
+		if candles[i].Symbol == next.Symbol && candles[i].Timestamp.Equal(next.Timestamp) {
+			candles[i] = next
+			return candles
+		}
+	}
+	return append(candles, next)
+}
+
+// WaitSaved menunggu sampai semua perubahan yang sudah masuk saat dipanggil
+// tersimpan. Yang masuk sesudahnya tidak ditunggu.
+func (w *Writer) WaitSaved(ctx context.Context) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for target := w.appended; w.saved < target; {
+		progress := w.progress
+		w.mu.Unlock()
+		select {
+		case <-progress:
+			w.mu.Lock()
+		case <-ctx.Done():
+			w.mu.Lock()
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 
 func (w *Writer) SetPrice(symbol string, priceCents int64) {
@@ -126,6 +174,7 @@ func (w *Writer) flush(ctx context.Context) error {
 		}
 		prices := w.prices
 		w.prices = map[string]int64{}
+		w.inflight = len(changes)
 		w.mu.Unlock()
 
 		attempt, cancel := context.WithTimeout(ctx, saveTimeout)
@@ -133,6 +182,7 @@ func (w *Writer) flush(ctx context.Context) error {
 		cancel()
 
 		w.mu.Lock()
+		w.inflight = 0
 		if err != nil {
 			for symbol, price := range prices {
 				if _, newer := w.prices[symbol]; !newer {
@@ -150,6 +200,11 @@ func (w *Writer) flush(ctx context.Context) error {
 			return err
 		}
 		w.pending = w.pending[len(changes):]
+		if len(changes) > 0 {
+			w.saved += int64(len(changes))
+			close(w.progress)
+			w.progress = make(chan struct{})
+		}
 		remaining := len(w.pending)
 		recovered := w.failed && remaining < maxBatch
 		if recovered {
@@ -227,6 +282,11 @@ func statements(changes []model.Change, prices map[string]int64) *pgx.Batch {
 	orders := map[orderKey]model.OrderState{}
 	balances := map[int64]int64{}
 	positions := map[positionKey]model.Position{}
+	type candleKey struct {
+		symbol string
+		minute int64
+	}
+	candles := map[candleKey]model.Candlestick{}
 	batch := &pgx.Batch{}
 
 	for _, change := range changes {
@@ -238,6 +298,9 @@ func statements(changes []model.Change, prices map[string]int64) *pgx.Batch {
 		}
 		for _, p := range change.Positions {
 			positions[positionKey{p.UserID, p.Symbol}] = p
+		}
+		for _, c := range change.Candles {
+			candles[candleKey{c.Symbol, c.Timestamp.Unix()}] = c
 		}
 		if t := change.Trade; t != nil {
 			batch.Queue(`INSERT INTO trades (id, buyer_id, seller_id, symbol, price_cents, quantity,
@@ -274,6 +337,14 @@ func statements(changes []model.Change, prices map[string]int64) *pgx.Batch {
 				closed_seq = EXCLUDED.closed_seq`,
 			o.ID, o.Revision, o.UserID, o.Symbol, o.Side, o.Type, o.PriceCents, o.StopPriceCents,
 			o.LimitCents, o.Quantity, o.FilledQuantity, o.Status, created, o.Seq, closed)
+	}
+	for _, c := range candles {
+		batch.Queue(`INSERT INTO candles (symbol, minute, open_cents, high_cents, low_cents, close_cents, volume, vwap_cents)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			ON CONFLICT (symbol, minute) DO UPDATE SET open_cents = EXCLUDED.open_cents,
+				high_cents = EXCLUDED.high_cents, low_cents = EXCLUDED.low_cents,
+				close_cents = EXCLUDED.close_cents, volume = EXCLUDED.volume, vwap_cents = EXCLUDED.vwap_cents`,
+			c.Symbol, c.Timestamp, c.OpenCents, c.HighCents, c.LowCents, c.CloseCents, c.Volume, c.VWAPCents)
 	}
 	for symbol, price := range prices {
 		batch.Queue(`INSERT INTO last_prices (symbol, price_cents) VALUES ($1, $2)

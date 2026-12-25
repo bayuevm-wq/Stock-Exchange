@@ -43,7 +43,7 @@ func (pm *PortfolioManager) addOrder(change *model.Change, order *model.Order) {
 
 // record mengirim perubahan ke journal. Pemanggil memegang pm.mu.
 func (pm *PortfolioManager) record(change model.Change) {
-	if pm.journal == nil || (len(change.Orders) == 0 && len(change.Balances) == 0 && change.Trade == nil) {
+	if pm.journal == nil || (len(change.Orders) == 0 && len(change.Balances) == 0 && change.Trade == nil && len(change.Candles) == 0) {
 		return
 	}
 	pm.journal.Append(change)

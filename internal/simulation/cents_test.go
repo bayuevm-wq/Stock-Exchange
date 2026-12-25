@@ -26,8 +26,7 @@ func TestCheapStockStillMoves(t *testing.T) {
 	} {
 		sim, coord, _ := newTestSimulator(t, []string{"MSFT"})
 		sim.reference["MSFT"] = c.reference
-		userOrder(coord, "U1", model.SideSell, c.trade)
-		userOrder(coord, "U2", model.SideBuy, c.trade)
+		botTrade(sim, coord, c.trade)
 		if got := sim.advanceReference("MSFT"); got != c.want {
 			t.Errorf("acuan %d, transaksi %d: jadi %d, seharusnya %d", c.reference, c.trade, got, c.want)
 		}

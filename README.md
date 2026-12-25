@@ -34,6 +34,18 @@ Arsitektur aplikasi ini dibangun dengan konsep *event-driven* yang memisahkan an
 6. **Market Simulator (Bot)**: Untuk menjaga agar kondisi pasar selalu memiliki likuiditas (simulasi yang hidup), `Simulator` berjalan di latar belakang menggunakan *goroutines*. Bot ini terus menempatkan dan membatalkan pesanan secara dinamis berdasarkan algoritma.
 7. **Pemantauan Metrik**: Metrik sistem seperti koneksi aktif dan jumlah pesanan yang dieksekusi terus diukur dan disajikan melalui endpoint `/metrics` untuk Prometheus.
 
+## 🛡️ Pagar Harga
+
+- **Harga pasar** tiap saham adalah rata-rata harga tertimbang volume dari transaksi 5 menit terakhir. Kalau 5 menit tidak ada transaksi, nilai terakhirnya dipakai.
+- Order yang mengambil likuiditas (MARKET, LIMIT, maupun STOP yang terpicu): pembeli tidak terisi di atas harga pasar + 5%, penjual tidak terisi di bawah harga pasar - 5%. Sisanya dibatalkan. Harga yang menguntungkan pemesan selalu boleh.
+- Order LIMIT baru atau yang diubah dibalas 400 kalau harga belinya di atas +5% atau harga jualnya di bawah -5%. Bid sangat rendah dan ask sangat tinggi boleh menunggu.
+- STOP dengan harga limit tidak diperiksa saat dipasang. Kalau saat terpicu harga limitnya di luar pagar, yang bisa diisi di dalam pagar diisi dan sisanya dibatalkan.
+- Order MARKET beli juga dibatasi ask terbaik + 5% (dana yang dikunci).
+- Harga acuan bot hanya mengikuti transaksi yang melibatkan bot. Bot selain market maker tidak terisi lebih dari 1% dari harga acuan itu.
+- Market maker mengganti semua kuotasinya dalam satu perintah engine. Kuotasinya tidak ditolak pagar, supaya perdagangan tidak berhenti kalau harga pasar menjauh dari harga acuan bot.
+
+**Batasnya:** harga pasar hanya seberat volume di jendelanya. Selagi bot berjalan jendelanya selalu berisi. Tanpa bot, atau tepat sesudah menyala ulang dari data yang lebih tua dari 5 menit, transaksi kecil antar-pengguna bisa menggeser harga pasar; dalam tes, 6 transaksi (63 lembar) sesudah 6 menit sepi menggesernya sekitar 16%.
+
 ## 🔐 Akun dan Batasan Akses
 
 - Username 3 sampai 30 karakter: huruf, angka, titik, garis bawah, atau strip. Unik tanpa membedakan huruf besar dan kecil. `admin` dan `sim_bot_*` tidak bisa didaftarkan.
@@ -52,7 +64,29 @@ Disimpan di PostgreSQL: akun, saldo, posisi, order pengguna (aktif dan riwayat),
 - Mati normal (Ctrl+C atau SIGTERM) menyimpan semua perubahan sebelum keluar.
 - Hanya satu server per database.
 
-Belum disimpan: order, saldo, dan transaksi antar-bot; grafik candle; dan ringkasan ticker 24 jam. Jadi sesudah menyala ulang, daftar transaksi terakhir hanya berisi transaksi pengguna sampai ada transaksi baru.
+Juga disimpan: candle 1 menit (beserta rata-rata harga tertimbang volumenya, untuk memulihkan harga pasar), termasuk yang sedang berjalan, dalam transaksi database yang sama dengan transaksinya. Candle disimpan 30 hari; yang lebih lama dihapus saat menyala dan tiap jam. Sesudah menyala ulang, candle menit berjalan dilanjutkan, grafik memuat sampai 500 candle terakhir, dan ticker 24 jam (perubahan, tertinggi, terendah, volume) dihitung dari candle tersimpan.
+
+Belum disimpan: order, saldo, dan transaksi antar-bot. Jadi sesudah menyala ulang, daftar transaksi terakhir hanya berisi transaksi pengguna sampai ada transaksi baru.
+
+## 📜 Riwayat
+
+- `GET /api/orders/history` (order yang sudah selesai) dan `GET /api/trades/history` (transaksi sendiri, tanpa lawannya). Keduanya perlu login dan dibaca dari database, terbaru dulu.
+- Balasannya `{"items": [...], "next_cursor": "..."}`. Halaman berikutnya: `?cursor=<next_cursor>`; `null` berarti habis. `?limit=` bawaannya 50, paling banyak 100.
+- Sebelum menjawab, server menunggu perubahan yang sudah terjadi tersimpan, jadi order yang baru selesai selalu ada. Kalau lebih dari 1 detik, balasannya 503.
+
+Diukur di satu mesin Windows 11 dengan PostgreSQL 18 lokal (`go test -v -run LongHistory ./cmd/exchange`): 100.000 order selesai, 100.000 transaksi, dan candle 30 hari untuk lima saham.
+
+| | tanpa riwayat | dengan riwayat |
+|---|---|---|
+| Waktu sampai siap melayani | 0,56 d | 0,64 d |
+| Heap Go | 4,0 MB | 6,1 MB |
+| Memori proses (RSS) | 20,1 MB | 25,0 MB |
+
+Satu halaman riwayat (50 atau 100 baris, pertama maupun terdalam): median 3–4 ms, terlama 7 ms dari 20 permintaan.
+
+## ❤️ Pemeriksaan Kesehatan
+
+`GET /healthz` membalas 200 `{"status":"ok"}` kalau database bisa ditulisi dan semua engine menjawab, selain itu 503 `{"status":"unavailable"}` tanpa rincian. Docker Compose memakainya sebagai healthcheck aplikasi.
 
 ## 🚀 Panduan Menjalankan Aplikasi
 

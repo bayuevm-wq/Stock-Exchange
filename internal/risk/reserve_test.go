@@ -168,14 +168,14 @@ func TestStopBuyWithoutLimitPrice(t *testing.T) {
 
 func TestStopBuyWithLimitPrice(t *testing.T) {
 	m := newMarket(t)
-	order := m.must(buyer, buy, model.OrderTypeStop, 1200, 1000, 10)
-	m.want(buyer, 100_000, 12_000, 100, 0)
-	m.trigger(1000) // jadi LIMIT 1200 yang menunggu di book
-	m.want(buyer, 100_000, 12_000, 100, 0)
-	m.limit(other, sell, 1100, 4)
-	m.want(buyer, 95_200, 7_200, 104, 0) // terisi di harga maker 1200
+	order := m.must(buyer, buy, model.OrderTypeStop, 1040, 1000, 10)
+	m.want(buyer, 100_000, 10_400, 100, 0)
+	m.trigger(1000) // jadi LIMIT 1040 yang menunggu di book
+	m.want(buyer, 100_000, 10_400, 100, 0)
+	m.limit(other, sell, 1020, 4)
+	m.want(buyer, 95_840, 6_240, 104, 0) // terisi di harga maker 1040
 	m.cancel(buyer, order)
-	m.want(buyer, 95_200, 0, 104, 0)
+	m.want(buyer, 95_840, 0, 104, 0)
 }
 
 func TestStopSellLocksSharesWhileWaiting(t *testing.T) {

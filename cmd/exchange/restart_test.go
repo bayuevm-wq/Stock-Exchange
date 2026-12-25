@@ -53,13 +53,15 @@ func (u *user) list(path string) []string {
 // snapshot adalah semua yang harus sama sesudah menyala ulang.
 func (u *user) snapshot() string {
 	u.w.t.Helper()
-	// Cache riwayat diisi lewat antrean event, sesudah balasan order.
+	// Cache order aktif diisi lewat antrean event, sesudah balasan order.
 	time.Sleep(200 * time.Millisecond)
 	p := u.portfolio()
 	data, _ := json.MarshalIndent(map[string]any{
 		"portfolio": p,
 		"open":      u.list("/api/orders/open"),
-		"history":   u.list("/api/orders/history"),
+		"history":   u.all("/api/orders/history"),
+		"trades":    u.all("/api/trades/history"),
+		"market":    u.marketText("AAPL"),
 	}, "", " ")
 	return string(data)
 }
@@ -79,10 +81,8 @@ func TestRestartKeepsEverything(t *testing.T) {
 			time.Sleep(500 * time.Millisecond) // bot sudah mengisi book
 			budi.order("BUY", "MARKET", 0, 10, 0)
 			budi.order("SELL", "MARKET", 0, 3, 0)
-			// Sisanya tanpa bot: market order bot bisa mengisi order yang jauh dari
-			// pasar selagi market maker mengganti kuotasinya, sehingga datanya
-			// berubah di antara foto dan kill. Pemulihan selagi bot aktif diuji
-			// TestKillDuringLoad.
+			// Sisanya tanpa bot, supaya tidak ada yang berubah di antara foto dan
+			// kill. Pemulihan selagi bot aktif diuji TestKillDuringLoad.
 			s.shutdown()
 			s = w.start(options{})
 			limit := budi.order("BUY", "LIMIT", 1000, 5, 0)
@@ -236,7 +236,7 @@ func TestRestartFinishesInterruptedCommands(t *testing.T) {
 	if got := seller.portfolio(); got.Balance != 1_004_000 || got.Positions[0].Quantity != 8 || got.Positions[0].Reserved != 0 {
 		t.Errorf("penjual: %+v", got)
 	}
-	history := strings.Join(buyer.list("/api/orders/history"), "")
+	history := strings.Join(buyer.all("/api/orders/history"), "")
 	if !strings.Contains(history, `"id":"PASAR"`) || !strings.Contains(history, `"status":"CANCELLED"`) {
 		t.Errorf("order MARKET tidak dibatalkan: %s", history)
 	}

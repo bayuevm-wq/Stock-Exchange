@@ -61,7 +61,7 @@ func batch(buyer, seller int64) []model.Change {
 func dump(t *testing.T, s *Store) string {
 	t.Helper()
 	var out strings.Builder
-	for _, table := range []string{"users", "positions", "orders", "trades", "last_prices"} {
+	for _, table := range []string{"users", "positions", "orders", "trades", "last_prices", "candles"} {
 		var rows string
 		if err := s.pool.QueryRow(context.Background(),
 			`SELECT COALESCE(string_agg(t::text, E'\n' ORDER BY t::text), '') FROM `+table+` t`).Scan(&rows); err != nil {

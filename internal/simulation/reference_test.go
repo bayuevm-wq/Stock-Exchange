@@ -19,6 +19,13 @@ func userOrder(coord *matching.EngineCoordinator, id string, side model.Side, pr
 		Type: model.OrderTypeLimit, PriceCents: priceCents, Quantity: 1})
 }
 
+// botTrade membuat satu transaksi antara order jual pengguna dan beli dari bot.
+func botTrade(sim *Simulator, coord *matching.EngineCoordinator, priceCents int64) {
+	userOrder(coord, "jual", model.SideSell, priceCents)
+	coord.PlaceOrder(&model.Order{ID: "beli-bot", UserID: sim.botUsers[botNoise].ID, Symbol: "MSFT", Side: model.SideBuy,
+		Type: model.OrderTypeLimit, PriceCents: priceCents, Quantity: 1})
+}
+
 // botsStayNear menjalankan bot di book tanpa order awal dan menuntut semua
 // harga transaksi serta ask terbaik tetap di sekitar harga awal MSFT.
 func botsStayNear(t *testing.T, sim *Simulator, coord *matching.EngineCoordinator, events chan *matching.EngineEvent) {
@@ -59,11 +66,23 @@ func TestUserAskDoesNotMoveBotPrices(t *testing.T) {
 	botsStayNear(t, sim, coord, events)
 }
 
-// Harga acuan mengikuti transaksi, tetapi paling banyak 0,5% per langkah.
-func TestReferenceFollowsTradesSlowly(t *testing.T) {
+// Transaksi antar-pengguna tidak menggerakkan harga acuan.
+func TestReferenceIgnoresTradesBetweenUsers(t *testing.T) {
 	sim, coord, _ := newTestSimulator(t, []string{"MSFT"})
 	userOrder(coord, "U1", model.SideSell, 50000)
 	userOrder(coord, "U2", model.SideBuy, 50000)
+	if got := coord.LastTradePrice("MSFT"); got != 50000 {
+		t.Fatalf("tidak ada transaksi: %d", got)
+	}
+	if got := sim.advanceReference("MSFT"); got != 41500 {
+		t.Errorf("harga acuan = %d sen, seharusnya tetap 41500", got)
+	}
+}
+
+// Harga acuan mengikuti transaksi bot, tetapi paling banyak 0,5% per langkah.
+func TestReferenceFollowsTradesSlowly(t *testing.T) {
+	sim, coord, _ := newTestSimulator(t, []string{"MSFT"})
+	botTrade(sim, coord, 50000)
 
 	sim.marketMakerStep("MSFT")
 	// 0,5% dari 41500 sen adalah 207,5; dibulatkan ke bawah.
@@ -74,7 +93,7 @@ func TestReferenceFollowsTradesSlowly(t *testing.T) {
 
 // Order pengguna bukan sinyal bagi bot trend.
 func TestTrendBotIgnoresUserOrders(t *testing.T) {
-	sim, coord, _ := newTestSimulator(t, []string{"MSFT"})
+	sim, coord, events := newTestSimulator(t, []string{"MSFT"})
 	userOrder(coord, "U1", model.SideBuy, 100)
 	userOrder(coord, "U2", model.SideSell, 50000)
 
@@ -83,11 +102,10 @@ func TestTrendBotIgnoresUserOrders(t *testing.T) {
 	userOrder(coord, "U3", model.SideBuy, 40000)
 	sim.trendStep("MSFT", &prev)
 
-	counts, err := coord.OrdersByUser("MSFT")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n := counts[sim.botUsers[botTrend].ID]; n != 0 {
-		t.Errorf("bot trend memasang %d order hanya karena order pengguna", n)
+	// Order bot trend tidak menunggu di book, jadi diperiksa lewat event-nya.
+	for _, ev := range drain(events) {
+		if order, ok := ev.Data.(*model.Order); ok && order.UserID == sim.botUsers[botTrend].ID {
+			t.Fatalf("bot trend memasang order hanya karena order pengguna: %+v", order)
+		}
 	}
 }

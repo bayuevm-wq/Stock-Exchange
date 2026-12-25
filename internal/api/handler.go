@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -51,9 +52,9 @@ type APIHandler struct {
 	// password salah.
 	dummyHash []byte
 
-	// History and open orders cache
+	// Cache order aktif, transaksi publik terakhir, dan candle. Riwayat tidak
+	// disimpan di memori.
 	openOrders    map[int64]map[string]*model.Order // UserID -> OrderID -> Order
-	orderHistory  map[int64][]*model.Order          // UserID -> Orders list
 	tradesHistory map[string][]*model.Trade         // Symbol -> Trades list
 	candlesMap    map[string][]*model.Candlestick   // Symbol -> Candles list
 
@@ -69,6 +70,14 @@ type APIHandler struct {
 	// Ready false berarti perubahan belum bisa disimpan: order baru dan
 	// pendaftaran dibalas 503. Pembatalan tetap jalan. Nil berarti selalu siap.
 	Ready func() bool
+
+	// History membaca riwayat dari database. Nil berarti riwayat tidak tersedia.
+	History History
+	// Saved menunggu sampai semua perubahan yang sudah terjadi tersimpan. Nil
+	// berarti tidak ada yang perlu ditunggu.
+	Saved func(context.Context) error
+	// Health memeriksa database dan engine untuk /healthz.
+	Health func(context.Context) error
 
 	mu sync.RWMutex
 }
@@ -92,7 +101,6 @@ func NewAPIHandler(coord *matching.EngineCoordinator, pm *risk.PortfolioManager,
 		comparePassword: bcrypt.CompareHashAndPassword,
 		userIDs:         1000, // Start user IDs from 1000
 		openOrders:      make(map[int64]map[string]*model.Order),
-		orderHistory:    make(map[int64][]*model.Order),
 		tradesHistory:   make(map[string][]*model.Trade),
 		candlesMap:      make(map[string][]*model.Candlestick),
 		tickers:         market.NewTracker(),
@@ -152,17 +160,7 @@ func (h *APIHandler) StartEventConsumer(eventChan <-chan *matching.EngineEvent) 
 				}
 
 			case matching.EventCandleUpdate:
-				candle := event.Data.(*model.Candlestick)
-				candles := h.candlesMap[candle.Symbol]
-				if len(candles) > 0 && candles[len(candles)-1].Timestamp.Equal(candle.Timestamp) {
-					candles[len(candles)-1] = candle // Update current candle
-				} else {
-					h.candlesMap[candle.Symbol] = append(candles, candle)
-				}
-				// Limit candles history to last 500
-				if len(h.candlesMap[candle.Symbol]) > 500 {
-					h.candlesMap[candle.Symbol] = h.candlesMap[candle.Symbol][1:]
-				}
+				h.storeCandle(event.Data.(*model.Candlestick))
 
 			case matching.EventBookUpdate:
 				// Handled downstream via websockets or active engine coordinator snapshot query.
@@ -180,9 +178,27 @@ func (h *APIHandler) StartEventConsumer(eventChan <-chan *matching.EngineEvent) 
 	}()
 }
 
-// storeOrder menaruh order di daftar terbuka, atau memindahkannya ke riwayat
-// bila statusnya sudah final. Order bot tidak disimpan: jumlahnya tumbuh tanpa
-// batas dan tidak ada yang membacanya. Pemanggil memegang h.mu.
+// chartCandles adalah jumlah candle per saham yang disajikan.
+const chartCandles = 500
+
+// storeCandle memperbarui candle menit terakhir, atau menambah menit baru.
+// Pemanggil memegang h.mu.
+func (h *APIHandler) storeCandle(candle *model.Candlestick) {
+	candles := h.candlesMap[candle.Symbol]
+	if len(candles) > 0 && candles[len(candles)-1].Timestamp.Equal(candle.Timestamp) {
+		candles[len(candles)-1] = candle
+		return
+	}
+	candles = append(candles, candle)
+	if len(candles) > chartCandles {
+		candles = candles[1:]
+	}
+	h.candlesMap[candle.Symbol] = candles
+}
+
+// storeOrder menaruh order di daftar terbuka, atau mengeluarkannya bila statusnya
+// sudah final. Order bot tidak disimpan: tidak ada yang membacanya. Pemanggil
+// memegang h.mu.
 func (h *APIHandler) storeOrder(order *model.Order) {
 	if h.portfolioManager.IsBot(order.UserID) {
 		return
@@ -195,7 +211,6 @@ func (h *APIHandler) storeOrder(order *model.Order) {
 		h.openOrders[order.UserID][order.ID] = order
 	default:
 		delete(h.openOrders[order.UserID], order.ID)
-		h.orderHistory[order.UserID] = append(h.orderHistory[order.UserID], order)
 	}
 }
 
@@ -212,6 +227,7 @@ func writeOrderError(w http.ResponseWriter, err error) {
 		risk.ErrInsufficientBalance, risk.ErrInsufficientPosition, risk.ErrNoLiquidity,
 		risk.ErrInvalidSide, risk.ErrInvalidType, risk.ErrMarketPrice, risk.ErrInvalidQuantity,
 		risk.ErrOrderExceedsLimit, risk.ErrInvalidOrderPrice, matching.ErrStopModify,
+		matching.ErrPriceFence,
 	} {
 		if errors.Is(err, clientError) {
 			writeError(w, http.StatusBadRequest, "risk check failed: "+err.Error())
@@ -498,17 +514,6 @@ func (h *APIHandler) HandleGetOpenOrders(w http.ResponseWriter, r *http.Request)
 			orders = append(orders, o)
 		}
 	}
-	h.mu.RUnlock()
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(orders)
-}
-
-func (h *APIHandler) HandleGetOrderHistory(w http.ResponseWriter, r *http.Request) {
-	userInfo := r.Context().Value(UserContextKey).(UserInfo)
-
-	h.mu.RLock()
-	orders := append([]*model.Order{}, h.orderHistory[userInfo.UserID]...)
 	h.mu.RUnlock()
 
 	w.Header().Set("Content-Type", "application/json")

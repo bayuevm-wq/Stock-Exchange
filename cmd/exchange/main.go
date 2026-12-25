@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net"
 	"net/http"
@@ -61,6 +62,16 @@ func main() {
 	var stopping atomic.Bool
 	ready := func() bool { return !stopping.Load() && writer.Healthy() }
 	apiHandler.Accounts, apiHandler.Ready = db, ready
+	apiHandler.History, apiHandler.Saved = db, writer.WaitSaved
+	apiHandler.Health = func(ctx context.Context) error {
+		if !ready() {
+			return errors.New("sedang dimatikan, atau penulisan tertinggal")
+		}
+		if err := db.CheckWrite(ctx); err != nil {
+			return err
+		}
+		return coordinator.Ping(ctx)
+	}
 
 	// Siaran WebSocket boleh dibuang kalau antrean hub penuh.
 	apiHandler.Publish = func(event *matching.EngineEvent) {
@@ -102,8 +113,9 @@ func main() {
 	// 4. Start the Matching Engines
 	coordinator.Start()
 	writer.Start()
+	stopPruning := db.StartPruning()
 	// Order aktif dipasang lagi sebelum bot dan permintaan apa pun.
-	if err := coordinator.Restore(saved.Active, saved.LastPrices); err != nil {
+	if err := coordinator.Restore(saved.Active, saved.LastPrices, saved.Candles); err != nil {
 		log.Fatalf("Server tidak dinyalakan: %v", err)
 	}
 	log.Println("Matching engines online.")
@@ -114,8 +126,8 @@ func main() {
 	if simEnabled {
 		simulator = simulation.NewSimulator(coordinator, portfolioManager, symbols)
 		simulator.Paused = func() bool { return !ready() }
-		for symbol, price := range saved.LastPrices {
-			simulator.SetReference(symbol, price)
+		for symbol := range saved.LastPrices {
+			simulator.SetReference(symbol, coordinator.MarketPrice(symbol))
 		}
 		simulator.Start()
 		log.Println("Market simulator active with trading bots.")
@@ -162,6 +174,7 @@ func main() {
 	log.Println("Stopping matching engines...")
 	coordinator.Stop()
 
+	stopPruning()
 	log.Println("Saving remaining changes...")
 	flushCtx, cancelFlush := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelFlush()

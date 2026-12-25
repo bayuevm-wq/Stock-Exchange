@@ -59,13 +59,13 @@ func TestTickerComesFromTrades(t *testing.T) {
 		}
 	}
 
-	for i, trade := range []struct{ price, qty int64 }{{10000, 2}, {11000, 1}, {10500, 4}} {
+	for i, trade := range []struct{ price, qty int64 }{{10000, 2}, {10400, 1}, {10200, 4}} {
 		place("S"+string(rune('0'+i)), model.SideSell, trade.price, trade.qty)
 		place("B"+string(rune('0'+i)), model.SideBuy, trade.price, trade.qty)
 	}
 	time.Sleep(50 * time.Millisecond)
 	got := getTicker(t, h)
-	want := map[string]json.Number{"last_price_cents": "10500", "price_change_cents": "500", "percent_change": "5", "high_cents": "11000", "low_cents": "10000", "volume": "7"}
+	want := map[string]json.Number{"last_price_cents": "10200", "price_change_cents": "200", "percent_change": "2", "high_cents": "10400", "low_cents": "10000", "volume": "7"}
 	for field, value := range want {
 		if got[field] != value {
 			t.Errorf("%s = %v, seharusnya %v", field, got[field], value)

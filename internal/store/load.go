@@ -9,6 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// Riwayat order tidak dimuat; dibaca per halaman saat diminta.
+
 // recentTrades adalah jumlah transaksi terakhir per saham yang dimuat.
 const recentTrades = 100
 
@@ -16,9 +18,9 @@ const recentTrades = 100
 type State struct {
 	Users      []model.User
 	Positions  []model.Position
-	Active     []model.Order // urut antrean
-	History    []model.Order // order final, urut menjadi final
-	Trades     []model.Trade // urut terjadi
+	Active     []model.Order       // urut antrean
+	Trades     []model.Trade       // urut terjadi
+	Candles    []model.Candlestick // per saham, urut naik
 	LastPrices map[string]int64
 	Seq        int64 // nomor urut terbesar yang sudah tersimpan
 }
@@ -80,16 +82,29 @@ func (s *Store) Load(ctx context.Context) (*State, error) {
 		}
 	}
 	each(orderColumns+` WHERE status IN ('PENDING', 'PARTIALLY_FILLED') ORDER BY seq`, scanOrders(&state.Active))
-	each(orderColumns+` WHERE status NOT IN ('PENDING', 'PARTIALLY_FILLED') ORDER BY closed_seq`, scanOrders(&state.History))
 
-	each(`SELECT id, buyer_id, seller_id, symbol, price_cents, quantity, buyer_order_id, seller_order_id, executed_at
-		FROM (SELECT *, row_number() OVER (PARTITION BY symbol ORDER BY seq DESC) AS age FROM trades) t
-		WHERE age <= `+strconv.Itoa(recentTrades)+` ORDER BY seq`,
+	// Per saham lewat indeks, supaya tidak membaca seluruh transaksi. Saham yang
+	// pernah bertransaksi selalu ada di last_prices.
+	each(`SELECT t.id, t.buyer_id, t.seller_id, t.symbol, t.price_cents, t.quantity, t.buyer_order_id,
+			t.seller_order_id, t.executed_at
+		FROM last_prices p CROSS JOIN LATERAL (
+			SELECT * FROM trades WHERE symbol = p.symbol ORDER BY seq DESC LIMIT `+strconv.Itoa(recentTrades)+`) t
+		ORDER BY t.seq`,
 		func(rows pgx.Rows) error {
 			var t model.Trade
 			scanErr := rows.Scan(&t.ID, &t.BuyerID, &t.SellerID, &t.Symbol, &t.PriceCents, &t.Quantity,
 				&t.BuyerOrderID, &t.SellerOrderID, &t.ExecutedAt)
 			state.Trades = append(state.Trades, t)
+			return scanErr
+		})
+	each(`SELECT c.symbol, c.minute, c.open_cents, c.high_cents, c.low_cents, c.close_cents, c.volume, c.vwap_cents
+		FROM last_prices p CROSS JOIN LATERAL (
+			SELECT * FROM candles WHERE symbol = p.symbol ORDER BY minute DESC LIMIT `+strconv.Itoa(loadedCandles)+`) c
+		ORDER BY c.symbol, c.minute`,
+		func(rows pgx.Rows) error {
+			var c model.Candlestick
+			scanErr := rows.Scan(&c.Symbol, &c.Timestamp, &c.OpenCents, &c.HighCents, &c.LowCents, &c.CloseCents, &c.Volume, &c.VWAPCents)
+			state.Candles = append(state.Candles, c)
 			return scanErr
 		})
 	each(`SELECT symbol, price_cents FROM last_prices`, func(rows pgx.Rows) error {
@@ -99,8 +114,16 @@ func (s *Store) Load(ctx context.Context) (*State, error) {
 		state.LastPrices[symbol] = price
 		return scanErr
 	})
-	each(`SELECT GREATEST((SELECT max(seq) FROM orders), (SELECT max(closed_seq) FROM orders),
-		(SELECT max(seq) FROM trades), 0)`,
+	// Nomor urut order final selalu di bawah closed_seq-nya.
+	each(`SELECT GREATEST(
+			(SELECT max(seq) FROM orders WHERE status IN ('PENDING', 'PARTIALLY_FILLED')),
+			-- Per pengguna lewat orders_user. Indeks khusus closed_seq akan
+			-- menggoda planner memakainya untuk halaman riwayat.
+			(SELECT max(o.seq) FROM users u CROSS JOIN LATERAL (
+				SELECT max(closed_seq) AS seq FROM orders WHERE user_id = u.id) o),
+			(SELECT max(t.seq) FROM last_prices p CROSS JOIN LATERAL (
+				SELECT seq FROM trades WHERE symbol = p.symbol ORDER BY seq DESC LIMIT 1) t),
+			0)`,
 		func(rows pgx.Rows) error { return rows.Scan(&state.Seq) })
 
 	return state, err

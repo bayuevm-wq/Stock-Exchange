@@ -1,9 +1,12 @@
 import { useTradingStore } from '../store/useTradingStore';
 import { NO_DATA } from '../lib/format';
 import { money } from '../lib/money';
+import { timeOfDay } from '../lib/time';
 
 export function RecentTrades() {
-  const { recentTrades, selectedSymbol } = useTradingStore();
+  // Berlangganan yang dipakai saja, bukan setiap perubahan ticker.
+  const recentTrades = useTradingStore((s) => s.recentTrades);
+  const selectedSymbol = useTradingStore((s) => s.selectedSymbol);
 
   return (
     <div className="flex flex-col h-full bg-trading-panelBg border border-trading-border rounded-xl p-4 text-white">
@@ -37,7 +40,7 @@ export function RecentTrades() {
                 </span>
                 <span className="text-gray-300">{trade.quantity}</span>
                 <span className="text-gray-500">
-                  {new Date(trade.executed_at).toLocaleTimeString([], { hour12: false })}
+                  {timeOfDay(trade.executed_at)}
                 </span>
               </div>
             );

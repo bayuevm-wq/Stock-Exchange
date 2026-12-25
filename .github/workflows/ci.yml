@@ -43,7 +43,7 @@ jobs:
       - run: go test -race ./...
       # Di bawah -race tes ini hanya menjalankan satu jam simulasi.
       - name: Bot bertahan 24 jam simulasi
-        run: go test -count=1 -run '^TestBotsSurviveADay$' -v ./internal/simulation
+        run: go test -count=1 -run '^(TestBotsSurviveADay|TestFarOrdersStayUnfilledForADay|TestAttackersCannotProfitInADay)$' -v ./internal/simulation
 
   frontend:
     name: Frontend
@@ -140,7 +140,17 @@ jobs:
       - name: Compose dari folder bersih, dan data bertahan
         run: |
           printf 'JWT_SECRET=%s\nPOSTGRES_PASSWORD=%s\n' "$(openssl rand -base64 32)" "$(openssl rand -base64 24)" > .env
-          docker compose up -d --build
+          docker compose up -d --build --wait --wait-timeout 90
+          health() {
+            docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q exchange-service)"
+          }
+          wait_health() {
+            for _ in $(seq 60); do
+              [ "$(health)" = "$1" ] && return 0
+              sleep 1
+            done
+            echo "Healthcheck tidak menjadi $1: $(health)"; return 1
+          }
           ready() {
             curl --retry 30 --retry-delay 1 --retry-all-errors -fsS http://localhost:8080/api/market/ticker/AAPL
           }
@@ -149,6 +159,13 @@ jobs:
           }
           ready
           call register
+          # Healthcheck mengikuti database.
+          curl -fsS http://localhost:8080/healthz
+          docker compose stop postgres
+          wait_health unhealthy
+          [ "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/healthz)" = 503 ]
+          docker compose start postgres
+          wait_health healthy
           if docker compose port postgres 5432 2>/dev/null | grep -q ':[1-9]'; then
             echo "Port database terbuka"; exit 1
           fi

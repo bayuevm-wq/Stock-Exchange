@@ -27,6 +27,11 @@ func openDatabase(databaseURL string, apiHandler *api.APIHandler) (*store.Store,
 		db.Close()
 		return nil, nil, fmt.Errorf("akun sistem tidak bisa disiapkan: %s", store.Describe(err))
 	}
+	// Sebelum dimuat, supaya yang kedaluwarsa selagi server mati tidak tampil.
+	if _, err := db.PruneCandles(ctx); err != nil {
+		db.Close()
+		return nil, nil, fmt.Errorf("candle lama tidak bisa dihapus: %s", store.Describe(err))
+	}
 	state, err := db.Load(ctx)
 	if err != nil {
 		db.Close()
@@ -38,8 +43,8 @@ func openDatabase(databaseURL string, apiHandler *api.APIHandler) (*store.Store,
 // restoreAccounts mengisi akun, posisi, kuncian, dan cache API, sebelum engine
 // berjalan. Kuncian dihitung ulang dari order aktif.
 func restoreAccounts(state *store.State, pm *risk.PortfolioManager, apiHandler *api.APIHandler) error {
-	apiHandler.Restore(api.Saved{Users: state.Users, OpenOrders: state.Active,
-		History: state.History, Trades: state.Trades})
+	apiHandler.Restore(api.Saved{Users: state.Users, OpenOrders: state.Active, Trades: state.Trades,
+		Candles: state.Candles})
 	for _, position := range state.Positions {
 		if err := pm.RestorePosition(position); err != nil {
 			return err

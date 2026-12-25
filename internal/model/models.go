@@ -56,6 +56,12 @@ type Order struct {
 	// LimitCents adalah harga tertinggi per lembar yang boleh dibayar order beli,
 	// sebesar dana yang dikunci. Diisi modul risiko.
 	LimitCents int64 `json:"-"`
+	// MinFillCents dan MaxFillCents adalah rentang harga lawan yang boleh diambil
+	// order ini; 0 berarti tanpa batas. Sisa yang tertahan batas ini dibatalkan.
+	MinFillCents int64 `json:"-"`
+	MaxFillCents int64 `json:"-"`
+	// NoRest membatalkan sisa order LIMIT, bukan menaruhnya di book.
+	NoRest bool `json:"-"`
 	// Seq adalah nomor urut antrean: menentukan giliran di harga yang sama.
 	Seq int64 `json:"-"`
 	// Revision naik tiap order diubah; revisi lama tetap ada di riwayat.
@@ -73,6 +79,9 @@ type Trade struct {
 	BuyerOrderID  string    `json:"-"`
 	SellerOrderID string    `json:"-"`
 	ExecutedAt    time.Time `json:"executed_at"`
+	// Candle adalah salinan candle menit ini sesudah transaksi ini, diisi engine
+	// supaya keduanya tersimpan bersama.
+	Candle *Candlestick `json:"-"`
 }
 
 type Position struct {
@@ -106,6 +115,8 @@ type Candlestick struct {
 	LowCents   int64     `json:"low_cents"`
 	CloseCents int64     `json:"close_cents"`
 	Volume     int64     `json:"volume"`
+	// VWAPCents adalah rata-rata harga tertimbang volume di menit ini.
+	VWAPCents int64 `json:"-"`
 }
 
 // OrderBookSnapshot represents the L2 depth of the order book.

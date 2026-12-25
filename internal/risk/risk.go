@@ -422,6 +422,10 @@ func (pm *PortfolioManager) recordTrade(trade *model.Trade, orders []*model.Orde
 	pm.journal.SetPrice(trade.Symbol, trade.PriceCents)
 
 	var change model.Change
+	// Candle dicatat juga untuk transaksi antar-bot.
+	if trade.Candle != nil {
+		change.Candles = []model.Candlestick{*trade.Candle}
+	}
 	for _, userID := range []int64{trade.BuyerID, trade.SellerID} {
 		if !pm.persisted(userID) {
 			continue

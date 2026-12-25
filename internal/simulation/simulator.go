@@ -15,13 +15,6 @@ import (
 	"github.com/antigravity/exchange/internal/risk"
 )
 
-// botSymbol: order dilacak per bot dan per saham, supaya pembatalan di satu
-// saham tidak melupakan order saham lain.
-type botSymbol struct {
-	userID int64
-	symbol string
-}
-
 // Harga awal dalam sen.
 var startPrices = map[string]int64{
 	"AAPL": 17500,
@@ -64,6 +57,10 @@ const (
 	maxLevelGap = 4
 	trendOffset = 3
 )
+
+// takerBandPercent adalah jarak terjauh dari harga acuan yang boleh mengisi order
+// bot selain market maker.
+const takerBandPercent = 1
 
 // minPriceCents adalah harga terendah yang boleh dipasang bot.
 const minPriceCents = 1
@@ -119,9 +116,8 @@ type Simulator struct {
 	// Pre-registered bot users
 	botUsers []*model.User
 
-	// Order tracking for cancellations
-	botOrders map[botSymbol][]string // order yang mungkin masih menunggu di book
-	orderMu   sync.Mutex
+	quotes   map[string][]string // ID kuotasi market maker per saham
+	quotesMu sync.Mutex
 
 	rejected atomic.Int64 // order bot yang ditolak selain karena tidak ada ask
 
@@ -148,7 +144,7 @@ func NewSimulator(coord *matching.EngineCoordinator, pm *risk.PortfolioManager, 
 		reference:   make(map[string]int64),
 		pullRest:    make(map[string]int64),
 		intN:        rand.Int64N,
-		botOrders:   make(map[botSymbol][]string),
+		quotes:      make(map[string][]string),
 	}
 
 	// Bot mengikuti aturan risiko yang sama, jadi perlu modal uang dan saham.
@@ -219,63 +215,53 @@ func (s *Simulator) Stop() {
 
 func (s *Simulator) seedInitialLiquidity() {
 	for _, symbol := range s.symbols {
-		price := s.referencePrice(symbol)
-		bot := s.botUsers[botMaker].ID
-
-		// Dilacak, supaya langkah market maker pertama membersihkannya.
-		s.placeLadder(bot, symbol, price, 100, 999)
+		s.replaceQuotes(symbol, s.referencePrice(symbol), 100, 999)
 	}
 }
 
-// place mengirim satu order bot. Harga 0 berarti order MARKET.
-func (s *Simulator) place(orderID string, userID int64, symbol string, side model.Side, priceCents, qty int64) {
-	orderType := model.OrderTypeLimit
-	if priceCents == 0 {
-		orderType = model.OrderTypeMarket
-	}
-	_, err := s.coordinator.PlaceOrder(&model.Order{ID: orderID, UserID: userID, Symbol: symbol,
-		Side: side, Type: orderType, PriceCents: priceCents, Quantity: qty})
+// take mengirim satu order MARKET bot yang hanya boleh terisi di antara low dan
+// high. Sisanya dibatalkan, jadi tidak ada yang menunggu di book.
+func (s *Simulator) take(userID int64, symbol string, side model.Side, low, high, qty int64) {
+	_, err := s.coordinator.PlaceOrder(&model.Order{ID: crand.Text(), UserID: userID, Symbol: symbol,
+		Side: side, Type: model.OrderTypeMarket, Quantity: qty, MinFillCents: low, MaxFillCents: high})
+	s.noteRejected(userID, symbol, err)
+}
+
+// band adalah rentang harga takerBandPercent di sekitar harga acuan, dibulatkan
+// ke dalam.
+func band(reference int64) (low, high int64) {
+	return (reference*(100-takerBandPercent) + 99) / 100, reference * (100 + takerBandPercent) / 100
+}
+
+func (s *Simulator) noteRejected(userID int64, symbol string, err error) {
 	// Tidak ada ask sesaat sesudah guncangan itu wajar; penolakan lain tidak.
 	if err != nil && !errors.Is(err, risk.ErrNoLiquidity) && s.rejected.Add(1) == 1 {
 		log.Printf("[MARKET SIMULATOR] order bot %d di %s ditolak: %v", userID, symbol, err)
 	}
 }
 
-// placeTracked memasang order LIMIT yang akan dibatalkan di langkah berikutnya.
-func (s *Simulator) placeTracked(userID int64, symbol string, side model.Side, priceCents, qty int64) {
-	orderID := crand.Text()
-	s.trackOrder(userID, symbol, orderID)
-	s.place(orderID, userID, symbol, side, priceCents, qty)
-}
-
-func (s *Simulator) trackOrder(userID int64, symbol, orderID string) {
-	s.orderMu.Lock()
-	defer s.orderMu.Unlock()
-	key := botSymbol{userID, symbol}
-	s.botOrders[key] = append(s.botOrders[key], orderID)
-}
-
-func (s *Simulator) clearBotOrders(userID int64, symbol string) {
-	s.orderMu.Lock()
-	key := botSymbol{userID, symbol}
-	orders := s.botOrders[key]
-	delete(s.botOrders, key)
-	s.orderMu.Unlock()
-
-	for _, orderID := range orders {
-		s.coordinator.CancelOrder(symbol, orderID, userID)
+// replaceQuotes mengganti semua kuotasi market maker di satu saham dengan order
+// beli dan jual di semua level sekitar harga acuan, dalam satu perintah engine.
+func (s *Simulator) replaceQuotes(symbol string, reference, minQty, maxQty int64) {
+	bot := s.botUsers[botMaker].ID
+	var orders []*model.Order
+	var ids []string
+	add := func(side model.Side, prices []int64) {
+		for _, price := range prices {
+			order := &model.Order{ID: crand.Text(), UserID: bot, Symbol: symbol, Side: side,
+				Type: model.OrderTypeLimit, PriceCents: price, Quantity: s.between(minQty, maxQty)}
+			orders, ids = append(orders, order), append(ids, order.ID)
+		}
 	}
-}
-
-// placeLadder memasang order beli dan jual di semua level sekitar harga acuan.
-func (s *Simulator) placeLadder(userID int64, symbol string, reference, minQty, maxQty int64) {
 	bids, asks := s.ladder(reference)
-	for _, price := range bids {
-		s.placeTracked(userID, symbol, model.SideBuy, price, s.between(minQty, maxQty))
-	}
-	for _, price := range asks {
-		s.placeTracked(userID, symbol, model.SideSell, price, s.between(minQty, maxQty))
-	}
+	add(model.SideBuy, bids)
+	add(model.SideSell, asks)
+
+	s.quotesMu.Lock()
+	old := s.quotes[symbol]
+	s.quotes[symbol] = ids
+	s.quotesMu.Unlock()
+	s.noteRejected(bot, symbol, s.coordinator.ReplaceOrders(symbol, bot, old, orders))
 }
 
 // referencePrice mengembalikan harga acuan saat ini.
@@ -288,11 +274,12 @@ func (s *Simulator) referencePrice(symbol string) int64 {
 	return startPrice(symbol)
 }
 
-// advanceReference mendekatkan harga acuan ke harga transaksi terakhir, paling
-// banyak maxReferenceMove per langkah.
+// advanceReference mendekatkan harga acuan ke harga transaksi terakhir yang
+// melibatkan bot, paling banyak 0,5% per langkah. Transaksi antar-pengguna
+// diabaikan, supaya pengguna tidak bisa menggiring harga bot.
 func (s *Simulator) advanceReference(symbol string) int64 {
 	price := s.referencePrice(symbol)
-	if last := s.coordinator.LastTradePrice(symbol); last > 0 {
+	if last := s.coordinator.LastBotPrice(symbol); last > 0 {
 		limit := max(price/referenceMoveDivisor, 1)
 		price = max(price+max(-limit, min(limit, last-price)), minPriceCents)
 	}
@@ -338,15 +325,10 @@ func (s *Simulator) marketMakerStep(symbol string) {
 	if s.paused() {
 		return
 	}
-	bot := s.botUsers[botMaker].ID
-
-	// Cancel old MM orders
-	s.clearBotOrders(bot, symbol)
-
 	midPrice := s.pullTowardStart(symbol, s.advanceReference(symbol))
 
 	// Place new layered bids/asks around the reference price
-	s.placeLadder(bot, symbol, midPrice, 10, 209)
+	s.replaceQuotes(symbol, midPrice, 10, 209)
 }
 
 func (s *Simulator) runNoiseTraderBot(symbol string) {
@@ -374,7 +356,8 @@ func (s *Simulator) noiseStep(symbol string) {
 	if s.intN(2) == 0 {
 		side = model.SideSell
 	}
-	s.place(crand.Text(), s.botUsers[botNoise].ID, symbol, side, 0, s.between(1, 50))
+	low, high := band(s.referencePrice(symbol))
+	s.take(s.botUsers[botNoise].ID, symbol, side, low, high, s.between(1, 50))
 }
 
 func (s *Simulator) runTrendFollowerBot(symbol string) {
@@ -402,9 +385,6 @@ func (s *Simulator) trendStep(symbol string, prevPrice *int64) {
 	}
 	bot := s.botUsers[botTrend]
 
-	// Batalkan sisa order langkah sebelumnya.
-	s.clearBotOrders(bot.ID, symbol)
-
 	midPrice := s.referencePrice(symbol)
 	if *prevPrice == 0 {
 		*prevPrice = midPrice
@@ -421,14 +401,18 @@ func (s *Simulator) trendStep(symbol string, prevPrice *int64) {
 
 	qty := s.between(50, 199)
 	bidPrice, askPrice := quote(midPrice, proportion(midPrice, trendOffset))
+	// Beli paling mahal sedikit di atas harga acuan, jual paling murah sedikit di
+	// bawahnya, dan tidak pernah di luar rentang bot.
 	side := model.SideBuy
-	price := askPrice // aggressive buy limit
-	if priceDiff < 0 {
+	low, high := band(midPrice)
+	if priceDiff > 0 {
+		high = min(high, askPrice)
+	} else {
 		side = model.SideSell
-		price = bidPrice // aggressive sell limit
+		low = max(low, bidPrice)
 	}
 
-	s.placeTracked(bot.ID, symbol, side, price, qty)
+	s.take(bot.ID, symbol, side, low, high, qty)
 }
 
 func (s *Simulator) runShockGenerator() {
@@ -476,5 +460,6 @@ func (s *Simulator) shockStep(symbol string, side model.Side) {
 	if s.paused() {
 		return
 	}
-	s.place(crand.Text(), s.botUsers[botShock].ID, symbol, side, 0, s.between(500, 1999))
+	low, high := band(s.referencePrice(symbol))
+	s.take(s.botUsers[botShock].ID, symbol, side, low, high, s.between(500, 1999))
 }

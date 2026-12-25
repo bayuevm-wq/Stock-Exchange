@@ -17,6 +17,18 @@ import (
 // lembar tidak bertambah atau berkurang, tidak ada yang minus, dan kuncian tiap
 // pengguna sama dengan kebutuhan order aktifnya.
 func TestRandomTradingKeepsInvariants(t *testing.T) {
+	randomOrders(t, 9_900, 10_100, false)
+}
+
+// Sama, dengan harga yang sering di luar pagar: order ditolak, dan STOP yang
+// terpicu dipotong. Kuncian tetap harus tepat.
+func TestRandomOrdersAgainstTheFence(t *testing.T) {
+	randomOrders(t, 9_000, 11_000, true)
+}
+
+// randomOrders menjalankan perintah acak dengan harga low..high.
+func randomOrders(t *testing.T, low, high int64, fenced bool) {
+	t.Helper()
 	const users, rounds, steps = 8, 40, 200
 	const startShares, startCash = 200, 2_000_000 // $20.000
 	symbols := []string{"AAPL", "MSFT"}
@@ -28,11 +40,15 @@ func TestRandomTradingKeepsInvariants(t *testing.T) {
 	coord, events := matching.NewEngineCoordinator(symbols, pm)
 	coord.Start()
 	drained := make(chan int)
+	var cut int // STOP berharga limit yang sisanya dibatalkan pagar
 	go func() {
 		trades := 0
 		for ev := range events {
 			if ev.Type == matching.EventTrade {
 				trades++
+			}
+			if o, ok := ev.Data.(*model.Order); ok && ev.Type == matching.EventOrderCancelled && o.NoRest {
+				cut++
 			}
 		}
 		drained <- trades
@@ -134,6 +150,7 @@ func TestRandomTradingKeepsInvariants(t *testing.T) {
 	type placed struct{ symbol, id string }
 	var open [users + 1][]placed
 	var rejected [users + 1]int
+	var beyond [users + 1]int // ditolak pagar
 	var random [users + 1]*rand.Rand
 	for id := range random {
 		random[id] = rand.New(rand.NewPCG(seed, uint64(id)))
@@ -162,13 +179,17 @@ func TestRandomTradingKeepsInvariants(t *testing.T) {
 					case action == 1 && len(open[user]) > 0:
 						recent := open[user][max(len(open[user])-20, 0):]
 						o := recent[r.IntN(len(recent))]
-						if short(coord.ModifyOrder(o.symbol, o.id, user, between(9_900, 10_100), between(1, 25))) {
+						err := coord.ModifyOrder(o.symbol, o.id, user, between(low, high), between(1, 25))
+						if short(err) {
 							rejected[user]++
+						}
+						if errors.Is(err, matching.ErrPriceFence) {
+							beyond[user]++
 						}
 					default:
 						order := &model.Order{ID: crand.Text(), UserID: user, Symbol: symbol,
 							Side: model.SideBuy, Type: model.OrderTypeLimit,
-							PriceCents: between(9_900, 10_100), Quantity: between(1, 25)}
+							PriceCents: between(low, high), Quantity: between(1, 25)}
 						if r.IntN(2) == 0 {
 							order.Side = model.SideSell
 						}
@@ -176,13 +197,17 @@ func TestRandomTradingKeepsInvariants(t *testing.T) {
 						case 2:
 							order.Type, order.PriceCents = model.OrderTypeMarket, 0
 						case 3:
-							order.Type, order.StopPriceCents = model.OrderTypeStop, between(9_900, 10_100)
+							order.Type, order.StopPriceCents = model.OrderTypeStop, between(low, high)
 							if r.IntN(2) == 0 {
 								order.PriceCents = 0
 							}
 						}
-						if _, err := coord.PlaceOrder(order); short(err) {
+						_, err := coord.PlaceOrder(order)
+						if short(err) {
 							rejected[user]++
+						}
+						if errors.Is(err, matching.ErrPriceFence) {
+							beyond[user]++
 						}
 						open[user] = append(open[user], placed{symbol, order.ID})
 					}
@@ -225,7 +250,16 @@ func TestRandomTradingKeepsInvariants(t *testing.T) {
 	for _, n := range rejected {
 		refused += n
 	}
-	if trades < 3000 || refused < 500 {
+	outside := 0
+	for _, n := range beyond {
+		outside += n
+	}
+	if fenced {
+		t.Logf("%d ditolak pagar, %d STOP dipotong", outside, cut)
+		if trades < 200 || outside < 4000 || cut < 1 {
+			t.Fatalf("seed %d: pagar kurang teruji: %d transaksi, %d ditolak, %d dipotong", seed, trades, outside, cut)
+		}
+	} else if outside != 0 || trades < 3000 || refused < 500 {
 		t.Fatalf("seed %d: hanya %d transaksi dan %d penolakan dana/saham", seed, trades, refused)
 	}
 	t.Logf("%d transaksi, %d penolakan dana/saham", trades, refused)
