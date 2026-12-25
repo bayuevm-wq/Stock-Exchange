@@ -61,6 +61,12 @@ Disimpan di PostgreSQL: akun, saldo, posisi, order pengguna (aktif dan riwayat),
 
 Belum disimpan: order, saldo, dan transaksi antar-bot; grafik candle; dan ringkasan ticker 24 jam. Jadi sesudah menyala ulang, daftar transaksi terakhir hanya berisi transaksi pengguna sampai ada transaksi baru.
 
+## 📜 Riwayat
+
+- `GET /api/orders/history` (order yang sudah selesai) dan `GET /api/trades/history` (transaksi sendiri, tanpa lawannya). Keduanya perlu login dan dibaca dari database, terbaru dulu.
+- Balasannya `{"items": [...], "next_cursor": "..."}`. Halaman berikutnya: `?cursor=<next_cursor>`; `null` berarti habis. `?limit=` bawaannya 50, paling banyak 100.
+- Sebelum menjawab, server menunggu perubahan yang sudah terjadi tersimpan, jadi order yang baru selesai selalu ada. Kalau lebih dari 1 detik, balasannya 503.
+
 ## 🚀 Panduan Menjalankan Aplikasi
 
 ### 0. Membuat `JWT_SECRET`

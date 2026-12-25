@@ -61,6 +61,7 @@ func main() {
 	var stopping atomic.Bool
 	ready := func() bool { return !stopping.Load() && writer.Healthy() }
 	apiHandler.Accounts, apiHandler.Ready = db, ready
+	apiHandler.History, apiHandler.Saved = db, writer.WaitSaved
 
 	// Siaran WebSocket boleh dibuang kalau antrean hub penuh.
 	apiHandler.Publish = func(event *matching.EngineEvent) {

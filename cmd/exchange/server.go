@@ -58,6 +58,7 @@ func newHandler(apiHandler *api.APIHandler, hub *websocket.Hub, cfg config.Confi
 	tradingMux.HandleFunc("PUT /api/orders/{symbol}/{id}", apiHandler.HandleModifyOrder)
 	tradingMux.HandleFunc("GET /api/orders/open", apiHandler.HandleGetOpenOrders)
 	tradingMux.HandleFunc("GET /api/orders/history", apiHandler.HandleGetOrderHistory)
+	tradingMux.HandleFunc("GET /api/trades/history", apiHandler.HandleGetTradeHistory)
 	tradingMux.HandleFunc("GET /api/portfolio", apiHandler.HandleGetPortfolio)
 
 	// Leaderboard
@@ -66,6 +67,7 @@ func newHandler(apiHandler *api.APIHandler, hub *websocket.Hub, cfg config.Confi
 	// Mount authenticated routes under JWTMiddleware
 	mux.Handle("/api/orders", apiHandler.AuthMiddleware(tradingMux))
 	mux.Handle("/api/orders/", apiHandler.AuthMiddleware(tradingMux))
+	mux.Handle("/api/trades/", apiHandler.AuthMiddleware(tradingMux))
 	mux.Handle("/api/portfolio", apiHandler.AuthMiddleware(tradingMux))
 
 	// WebSocket: login lewat pesan pertama, token di alamat tidak dibaca.

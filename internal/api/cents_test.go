@@ -96,6 +96,17 @@ func TestModifyRejectsInvalidAmountsAndKeepsOrder(t *testing.T) {
 	}
 }
 
+// sampleHistory mengisi riwayat tanpa database.
+type sampleHistory struct{}
+
+func (sampleHistory) OrderHistory(context.Context, int64, int64, int) ([]model.HistoryOrder, error) {
+	return []model.HistoryOrder{{Order: model.Order{PriceCents: 1155, StopPriceCents: 5}, ClosedSeq: 1}}, nil
+}
+
+func (sampleHistory) TradeHistory(context.Context, int64, int64, int) ([]model.UserTrade, error) {
+	return []model.UserTrade{{Seq: 1, PriceCents: 1155, Quantity: 3, ValueCents: 3465}}, nil
+}
+
 // Semua kolom uang berakhiran _cents dan berupa bilangan bulat.
 func TestMoneyFieldsAreIntegerCents(t *testing.T) {
 	h, coord, call := server(t)
@@ -110,6 +121,7 @@ func TestMoneyFieldsAreIntegerCents(t *testing.T) {
 		}
 	}
 	time.Sleep(50 * time.Millisecond)
+	h.History = sampleHistory{}
 
 	old := map[string]bool{"price": true, "stop_price": true, "balance": true, "average_entry_price": true,
 		"realized_pnl": true, "unrealized_pnl": true, "total_equity": true, "portfolio_value": true,
@@ -144,6 +156,7 @@ func TestMoneyFieldsAreIntegerCents(t *testing.T) {
 		"portfolio":   call(h.HandleGetPortfolio, "", ""),
 		"open":        call(h.HandleGetOpenOrders, "", ""),
 		"history":     call(h.HandleGetOrderHistory, "", ""),
+		"my trades":   call(h.HandleGetTradeHistory, "", ""),
 		"orderbook":   call(h.HandleGetOrderBook, "", ""),
 		"ticker":      call(h.HandleGetTicker, "", ""),
 		"candles":     call(h.HandleGetCandles, "", ""),
@@ -160,7 +173,7 @@ func TestMoneyFieldsAreIntegerCents(t *testing.T) {
 	}
 	for _, key := range []string{"price_cents", "stop_price_cents", "balance_cents", "cost_basis_cents",
 		"realized_pnl_cents", "unrealized_pnl_cents", "total_equity_cents", "portfolio_value_cents",
-		"open_cents", "high_cents", "low_cents", "close_cents", "last_price_cents", "price_change_cents"} {
+		"value_cents", "open_cents", "high_cents", "low_cents", "close_cents", "last_price_cents", "price_change_cents"} {
 		if !seen[key] {
 			t.Errorf("%s tidak muncul di balasan mana pun", key)
 		}

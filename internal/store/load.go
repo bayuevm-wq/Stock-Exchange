@@ -9,6 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// Riwayat order tidak dimuat; dibaca per halaman saat diminta.
+
 // recentTrades adalah jumlah transaksi terakhir per saham yang dimuat.
 const recentTrades = 100
 
@@ -17,7 +19,6 @@ type State struct {
 	Users      []model.User
 	Positions  []model.Position
 	Active     []model.Order // urut antrean
-	History    []model.Order // order final, urut menjadi final
 	Trades     []model.Trade // urut terjadi
 	LastPrices map[string]int64
 	Seq        int64 // nomor urut terbesar yang sudah tersimpan
@@ -80,11 +81,14 @@ func (s *Store) Load(ctx context.Context) (*State, error) {
 		}
 	}
 	each(orderColumns+` WHERE status IN ('PENDING', 'PARTIALLY_FILLED') ORDER BY seq`, scanOrders(&state.Active))
-	each(orderColumns+` WHERE status NOT IN ('PENDING', 'PARTIALLY_FILLED') ORDER BY closed_seq`, scanOrders(&state.History))
 
-	each(`SELECT id, buyer_id, seller_id, symbol, price_cents, quantity, buyer_order_id, seller_order_id, executed_at
-		FROM (SELECT *, row_number() OVER (PARTITION BY symbol ORDER BY seq DESC) AS age FROM trades) t
-		WHERE age <= `+strconv.Itoa(recentTrades)+` ORDER BY seq`,
+	// Per saham lewat indeks, supaya tidak membaca seluruh transaksi. Saham yang
+	// pernah bertransaksi selalu ada di last_prices.
+	each(`SELECT t.id, t.buyer_id, t.seller_id, t.symbol, t.price_cents, t.quantity, t.buyer_order_id,
+			t.seller_order_id, t.executed_at
+		FROM last_prices p CROSS JOIN LATERAL (
+			SELECT * FROM trades WHERE symbol = p.symbol ORDER BY seq DESC LIMIT `+strconv.Itoa(recentTrades)+`) t
+		ORDER BY t.seq`,
 		func(rows pgx.Rows) error {
 			var t model.Trade
 			scanErr := rows.Scan(&t.ID, &t.BuyerID, &t.SellerID, &t.Symbol, &t.PriceCents, &t.Quantity,
@@ -99,8 +103,13 @@ func (s *Store) Load(ctx context.Context) (*State, error) {
 		state.LastPrices[symbol] = price
 		return scanErr
 	})
-	each(`SELECT GREATEST((SELECT max(seq) FROM orders), (SELECT max(closed_seq) FROM orders),
-		(SELECT max(seq) FROM trades), 0)`,
+	// Nomor urut order final selalu di bawah closed_seq-nya.
+	each(`SELECT GREATEST(
+			(SELECT max(seq) FROM orders WHERE status IN ('PENDING', 'PARTIALLY_FILLED')),
+			(SELECT max(closed_seq) FROM orders),
+			(SELECT max(t.seq) FROM last_prices p CROSS JOIN LATERAL (
+				SELECT seq FROM trades WHERE symbol = p.symbol ORDER BY seq DESC LIMIT 1) t),
+			0)`,
 		func(rows pgx.Rows) error { return rows.Scan(&state.Seq) })
 
 	return state, err

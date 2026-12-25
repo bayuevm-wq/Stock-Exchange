@@ -4,12 +4,13 @@ import { refreshAccount } from '../lib/data';
 import { NO_DATA } from '../lib/format';
 import { money } from '../lib/money';
 import { availableCash, useTradingStore } from '../store/useTradingStore';
-import { ShieldAlert, TrendingUp, TrendingDown, Trash2, Clock, CheckSquare } from 'lucide-react';
+import { OrderHistory, TradeHistory } from './History';
+import { TrendingUp, TrendingDown, Trash2, Clock } from 'lucide-react';
 
 export function Portfolio() {
-  const { token, balance, reserved, positions, openOrders, orderHistory } = useTradingStore();
+  const { token, balance, reserved, positions, openOrders } = useTradingStore();
 
-  const [activeTab, setActiveTab] = useState<'positions' | 'orders' | 'history'>('positions');
+  const [activeTab, setActiveTab] = useState<'positions' | 'orders' | 'history' | 'trades'>('positions');
 
   // Muat ulang berkala sebagai cadangan bila notifikasi terlewat.
   useEffect(() => {
@@ -119,6 +120,16 @@ export function Portfolio() {
           <span>Order History</span>
           {activeTab === 'history' && <div className="absolute bottom-0 inset-x-0 h-0.5 bg-trading-green"></div>}
         </button>
+
+        <button
+          onClick={() => setActiveTab('trades')}
+          className={`pb-3 relative transition-colors ${
+            activeTab === 'trades' ? 'text-white' : 'text-gray-500 hover:text-gray-300'
+          }`}
+        >
+          <span>Trade History</span>
+          {activeTab === 'trades' && <div className="absolute bottom-0 inset-x-0 h-0.5 bg-trading-green"></div>}
+        </button>
       </div>
 
       {/* Tab Panels */}
@@ -225,59 +236,8 @@ export function Portfolio() {
           </table>
         )}
 
-        {activeTab === 'history' && (
-          <table className="w-full text-left text-xs border-collapse">
-            <thead>
-              <tr className="text-gray-500 font-semibold border-b border-trading-border pb-2.5">
-                <th className="py-2.5">Symbol</th>
-                <th>Side</th>
-                <th>Type</th>
-                <th>Price</th>
-                <th>Size (Shares)</th>
-                <th>Filled</th>
-                <th>Status</th>
-                <th>Execution Time</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-trading-border font-mono">
-              {!orderHistory?.length ? (
-                <tr>
-                  <td colSpan={8} className="text-center py-8 text-gray-500 font-sans">
-                    {emptyText(orderHistory, 'No completed order history.')}
-                  </td>
-                </tr>
-              ) : (
-                orderHistory.map((order, idx) => (
-                  <tr key={idx} className="hover:bg-trading-darkBg hover:bg-opacity-25 transition-colors">
-                    <td className="py-3.5 font-bold font-sans text-sm">{order.symbol}</td>
-                    <td className={`font-bold ${order.side === 'BUY' ? 'text-trading-green' : 'text-trading-red'}`}>
-                      {order.side}
-                    </td>
-                    <td>{order.type}</td>
-                    <td>{order.type === 'MARKET' ? 'MARKET' : money(order.price_cents)}</td>
-                    <td>{order.quantity}</td>
-                    <td>{order.filled_quantity}</td>
-                    <td className="flex items-center space-x-1 mt-3">
-                      {order.status === 'FILLED' ? (
-                        <CheckSquare size={12} className="text-trading-green shrink-0" />
-                      ) : (
-                        <ShieldAlert size={12} className="text-gray-500 shrink-0" />
-                      )}
-                      <span className={`text-[10px] uppercase font-bold font-sans ${
-                        order.status === 'FILLED' ? 'text-trading-green' : 'text-gray-500'
-                      }`}>
-                        {order.status}
-                      </span>
-                    </td>
-                    <td className="text-gray-500">
-                      {new Date(order.created_at).toLocaleTimeString()}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        )}
+        {activeTab === 'history' && <OrderHistory />}
+        {activeTab === 'trades' && <TradeHistory />}
       </div>
     </div>
   );

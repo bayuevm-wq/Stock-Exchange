@@ -29,7 +29,6 @@ type Accounts interface {
 type Saved struct {
 	Users      []model.User
 	OpenOrders []model.Order
-	History    []model.Order // urut menjadi final
 	Trades     []model.Trade // urut terjadi
 }
 
@@ -42,7 +41,7 @@ func (h *APIHandler) AdminUser() model.User {
 		BalanceCents: adminBalanceCents, IsAdmin: true}
 }
 
-// Restore mengisi akun, order, dan riwayat dari database. Dipanggil sebelum
+// Restore mengisi akun, order aktif, dan transaksi terakhir dari database. Dipanggil sebelum
 // server menerima permintaan.
 func (h *APIHandler) Restore(saved Saved) {
 	h.mu.Lock()
@@ -62,12 +61,6 @@ func (h *APIHandler) Restore(saved Saved) {
 			continue
 		}
 		h.addAccount(&user, []byte(u.PasswordHash))
-	}
-	// Riwayat dulu: revisi lama yang dibatalkan memakai ID yang sama dengan order
-	// aktif penggantinya, dan tidak boleh menghapusnya.
-	for _, o := range saved.History {
-		order := o
-		h.storeOrder(&order)
 	}
 	for _, o := range saved.OpenOrders {
 		order := o

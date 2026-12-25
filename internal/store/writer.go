@@ -37,6 +37,10 @@ type Writer struct {
 	pending []entry
 	prices  map[string]int64 // harga terakhir yang belum tersimpan
 	failed  bool             // penyimpanan terakhir gagal
+	// appended dan saved menghitung perubahan yang masuk dan yang tersimpan.
+	// progress ditutup lalu diganti tiap ada yang tersimpan.
+	appended, saved int64
+	progress        chan struct{}
 
 	// save menyimpan satu potongan; tanpa potongan, hanya memeriksa koneksi.
 	save func(ctx context.Context, changes []model.Change, prices map[string]int64) error
@@ -54,13 +58,33 @@ func (s *Store) NewWriter(onStale func(error)) *Writer {
 
 func newWriter(save func(context.Context, []model.Change, map[string]int64) error, onStale func(error)) *Writer {
 	return &Writer{save: save, onStale: onStale, prices: map[string]int64{},
-		stop: make(chan struct{}), done: make(chan struct{})}
+		progress: make(chan struct{}), stop: make(chan struct{}), done: make(chan struct{})}
 }
 
 func (w *Writer) Append(change model.Change) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.pending = append(w.pending, entry{change, time.Now()})
+	w.appended++
+}
+
+// WaitSaved menunggu sampai semua perubahan yang sudah masuk saat dipanggil
+// tersimpan. Yang masuk sesudahnya tidak ditunggu.
+func (w *Writer) WaitSaved(ctx context.Context) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for target := w.appended; w.saved < target; {
+		progress := w.progress
+		w.mu.Unlock()
+		select {
+		case <-progress:
+			w.mu.Lock()
+		case <-ctx.Done():
+			w.mu.Lock()
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 
 func (w *Writer) SetPrice(symbol string, priceCents int64) {
@@ -150,6 +174,11 @@ func (w *Writer) flush(ctx context.Context) error {
 			return err
 		}
 		w.pending = w.pending[len(changes):]
+		if len(changes) > 0 {
+			w.saved += int64(len(changes))
+			close(w.progress)
+			w.progress = make(chan struct{})
+		}
 		remaining := len(w.pending)
 		recovered := w.failed && remaining < maxBatch
 		if recovered {

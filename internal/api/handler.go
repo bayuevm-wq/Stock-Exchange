@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -51,9 +52,9 @@ type APIHandler struct {
 	// password salah.
 	dummyHash []byte
 
-	// History and open orders cache
+	// Cache order aktif, transaksi publik terakhir, dan candle. Riwayat tidak
+	// disimpan di memori.
 	openOrders    map[int64]map[string]*model.Order // UserID -> OrderID -> Order
-	orderHistory  map[int64][]*model.Order          // UserID -> Orders list
 	tradesHistory map[string][]*model.Trade         // Symbol -> Trades list
 	candlesMap    map[string][]*model.Candlestick   // Symbol -> Candles list
 
@@ -69,6 +70,12 @@ type APIHandler struct {
 	// Ready false berarti perubahan belum bisa disimpan: order baru dan
 	// pendaftaran dibalas 503. Pembatalan tetap jalan. Nil berarti selalu siap.
 	Ready func() bool
+
+	// History membaca riwayat dari database. Nil berarti riwayat tidak tersedia.
+	History History
+	// Saved menunggu sampai semua perubahan yang sudah terjadi tersimpan. Nil
+	// berarti tidak ada yang perlu ditunggu.
+	Saved func(context.Context) error
 
 	mu sync.RWMutex
 }
@@ -92,7 +99,6 @@ func NewAPIHandler(coord *matching.EngineCoordinator, pm *risk.PortfolioManager,
 		comparePassword: bcrypt.CompareHashAndPassword,
 		userIDs:         1000, // Start user IDs from 1000
 		openOrders:      make(map[int64]map[string]*model.Order),
-		orderHistory:    make(map[int64][]*model.Order),
 		tradesHistory:   make(map[string][]*model.Trade),
 		candlesMap:      make(map[string][]*model.Candlestick),
 		tickers:         market.NewTracker(),
@@ -180,9 +186,9 @@ func (h *APIHandler) StartEventConsumer(eventChan <-chan *matching.EngineEvent) 
 	}()
 }
 
-// storeOrder menaruh order di daftar terbuka, atau memindahkannya ke riwayat
-// bila statusnya sudah final. Order bot tidak disimpan: jumlahnya tumbuh tanpa
-// batas dan tidak ada yang membacanya. Pemanggil memegang h.mu.
+// storeOrder menaruh order di daftar terbuka, atau mengeluarkannya bila statusnya
+// sudah final. Order bot tidak disimpan: tidak ada yang membacanya. Pemanggil
+// memegang h.mu.
 func (h *APIHandler) storeOrder(order *model.Order) {
 	if h.portfolioManager.IsBot(order.UserID) {
 		return
@@ -195,7 +201,6 @@ func (h *APIHandler) storeOrder(order *model.Order) {
 		h.openOrders[order.UserID][order.ID] = order
 	default:
 		delete(h.openOrders[order.UserID], order.ID)
-		h.orderHistory[order.UserID] = append(h.orderHistory[order.UserID], order)
 	}
 }
 
@@ -498,17 +503,6 @@ func (h *APIHandler) HandleGetOpenOrders(w http.ResponseWriter, r *http.Request)
 			orders = append(orders, o)
 		}
 	}
-	h.mu.RUnlock()
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(orders)
-}
-
-func (h *APIHandler) HandleGetOrderHistory(w http.ResponseWriter, r *http.Request) {
-	userInfo := r.Context().Value(UserContextKey).(UserInfo)
-
-	h.mu.RLock()
-	orders := append([]*model.Order{}, h.orderHistory[userInfo.UserID]...)
 	h.mu.RUnlock()
 
 	w.Header().Set("Content-Type", "application/json")

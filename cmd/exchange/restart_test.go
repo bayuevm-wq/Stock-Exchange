@@ -53,13 +53,14 @@ func (u *user) list(path string) []string {
 // snapshot adalah semua yang harus sama sesudah menyala ulang.
 func (u *user) snapshot() string {
 	u.w.t.Helper()
-	// Cache riwayat diisi lewat antrean event, sesudah balasan order.
+	// Cache order aktif diisi lewat antrean event, sesudah balasan order.
 	time.Sleep(200 * time.Millisecond)
 	p := u.portfolio()
 	data, _ := json.MarshalIndent(map[string]any{
 		"portfolio": p,
 		"open":      u.list("/api/orders/open"),
-		"history":   u.list("/api/orders/history"),
+		"history":   u.all("/api/orders/history"),
+		"trades":    u.all("/api/trades/history"),
 	}, "", " ")
 	return string(data)
 }
@@ -234,7 +235,7 @@ func TestRestartFinishesInterruptedCommands(t *testing.T) {
 	if got := seller.portfolio(); got.Balance != 1_004_000 || got.Positions[0].Quantity != 8 || got.Positions[0].Reserved != 0 {
 		t.Errorf("penjual: %+v", got)
 	}
-	history := strings.Join(buyer.list("/api/orders/history"), "")
+	history := strings.Join(buyer.all("/api/orders/history"), "")
 	if !strings.Contains(history, `"id":"PASAR"`) || !strings.Contains(history, `"status":"CANCELLED"`) {
 		t.Errorf("order MARKET tidak dibatalkan: %s", history)
 	}

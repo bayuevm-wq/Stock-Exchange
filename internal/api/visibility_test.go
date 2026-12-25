@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,10 +40,24 @@ func TestPublicTradesHideUsersAndOrders(t *testing.T) {
 	}
 }
 
-// Order bot tidak disimpan handler, dan bot serta admin tidak ikut peringkat.
+type orderRecorder struct {
+	mu     sync.Mutex
+	orders []model.OrderState
+}
+
+func (r *orderRecorder) Append(c model.Change) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.orders = append(r.orders, c.Orders...)
+}
+func (r *orderRecorder) SetPrice(string, int64) {}
+
+// Order bot tidak disimpan, dan bot serta admin tidak ikut peringkat.
 func TestBotsStayOutOfHistoryAndLeaderboard(t *testing.T) {
 	w := newWeb(t)
 	w.signUp("budi", 0)
+	journal := &orderRecorder{}
+	w.pm.SetJournal(journal, 0)
 	sim := simulation.NewSimulator(w.h.coordinator, w.pm, []string{"AAPL"})
 	sim.Start()
 	time.Sleep(2500 * time.Millisecond)
@@ -55,12 +70,15 @@ func TestBotsStayOutOfHistoryAndLeaderboard(t *testing.T) {
 			t.Errorf("%d order aktif bot %d disimpan", len(orders), user)
 		}
 	}
-	for user, orders := range w.h.orderHistory {
-		if user != 1001 && len(orders) > 0 {
-			t.Errorf("%d riwayat order bot %d disimpan", len(orders), user)
+	w.h.mu.RUnlock()
+	// Riwayat dibaca dari database, jadi yang diperiksa adalah yang disimpan.
+	journal.mu.Lock()
+	for _, order := range journal.orders {
+		if order.UserID != 1001 {
+			t.Errorf("order bot %d disimpan ke riwayat", order.UserID)
 		}
 	}
-	w.h.mu.RUnlock()
+	journal.mu.Unlock()
 
 	entries := w.pm.GetLeaderboard()
 	if len(entries) != 1 || entries[0].Username != "budi" {

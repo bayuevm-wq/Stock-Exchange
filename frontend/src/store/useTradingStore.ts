@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { Loaded } from '../lib/history';
 
 // Semua kolom *_cents adalah sen bulat; quantity dan volume adalah lembar utuh.
 export interface PriceLevel {
@@ -48,6 +49,22 @@ export interface Order {
   created_at: string;
 }
 
+// Order yang sudah final, dengan nomor urutnya di riwayat.
+export interface HistoryOrder extends Order {
+  seq: number;
+}
+
+// Satu transaksi milik pengguna sendiri, tanpa lawannya.
+export interface UserTrade {
+  seq: number;
+  executed_at: string;
+  symbol: string;
+  side: 'BUY' | 'SELL';
+  price_cents: number;
+  quantity: number;
+  value_cents: number;
+}
+
 export interface Position {
   user_id: number;
   symbol: string;
@@ -90,6 +107,7 @@ const emptyAccount = {
   positions: null,
   openOrders: null,
   orderHistory: null,
+  tradeHistory: null,
 };
 
 const emptyMarket = { orderBook: null, recentTrades: [], candles: [] };
@@ -106,7 +124,8 @@ interface TradingState {
   reserved: number | null;
   positions: Position[] | null;
   openOrders: Order[] | null;
-  orderHistory: Order[] | null;
+  orderHistory: Loaded<HistoryOrder> | null;
+  tradeHistory: Loaded<UserTrade> | null;
   leaderboard: LeaderboardEntry[] | null;
   priceTicks: Record<string, 'up' | 'down' | 'flat'>;
 
