@@ -19,6 +19,13 @@ func userOrder(coord *matching.EngineCoordinator, id string, side model.Side, pr
 		Type: model.OrderTypeLimit, PriceCents: priceCents, Quantity: 1})
 }
 
+// botTrade membuat satu transaksi antara order jual pengguna dan beli dari bot.
+func botTrade(sim *Simulator, coord *matching.EngineCoordinator, priceCents int64) {
+	userOrder(coord, "jual", model.SideSell, priceCents)
+	coord.PlaceOrder(&model.Order{ID: "beli-bot", UserID: sim.botUsers[botNoise].ID, Symbol: "MSFT", Side: model.SideBuy,
+		Type: model.OrderTypeLimit, PriceCents: priceCents, Quantity: 1})
+}
+
 // botsStayNear menjalankan bot di book tanpa order awal dan menuntut semua
 // harga transaksi serta ask terbaik tetap di sekitar harga awal MSFT.
 func botsStayNear(t *testing.T, sim *Simulator, coord *matching.EngineCoordinator, events chan *matching.EngineEvent) {
@@ -59,11 +66,23 @@ func TestUserAskDoesNotMoveBotPrices(t *testing.T) {
 	botsStayNear(t, sim, coord, events)
 }
 
-// Harga acuan mengikuti transaksi, tetapi paling banyak 0,5% per langkah.
-func TestReferenceFollowsTradesSlowly(t *testing.T) {
+// Transaksi antar-pengguna tidak menggerakkan harga acuan.
+func TestReferenceIgnoresTradesBetweenUsers(t *testing.T) {
 	sim, coord, _ := newTestSimulator(t, []string{"MSFT"})
 	userOrder(coord, "U1", model.SideSell, 50000)
 	userOrder(coord, "U2", model.SideBuy, 50000)
+	if got := coord.LastTradePrice("MSFT"); got != 50000 {
+		t.Fatalf("tidak ada transaksi: %d", got)
+	}
+	if got := sim.advanceReference("MSFT"); got != 41500 {
+		t.Errorf("harga acuan = %d sen, seharusnya tetap 41500", got)
+	}
+}
+
+// Harga acuan mengikuti transaksi bot, tetapi paling banyak 0,5% per langkah.
+func TestReferenceFollowsTradesSlowly(t *testing.T) {
+	sim, coord, _ := newTestSimulator(t, []string{"MSFT"})
+	botTrade(sim, coord, 50000)
 
 	sim.marketMakerStep("MSFT")
 	// 0,5% dari 41500 sen adalah 207,5; dibulatkan ke bawah.

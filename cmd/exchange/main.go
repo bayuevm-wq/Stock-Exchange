@@ -126,8 +126,8 @@ func main() {
 	if simEnabled {
 		simulator = simulation.NewSimulator(coordinator, portfolioManager, symbols)
 		simulator.Paused = func() bool { return !ready() }
-		for symbol, price := range saved.LastPrices {
-			simulator.SetReference(symbol, price)
+		for symbol := range saved.LastPrices {
+			simulator.SetReference(symbol, coordinator.MarketPrice(symbol))
 		}
 		simulator.Start()
 		log.Println("Market simulator active with trading bots.")

@@ -339,12 +339,12 @@ func statements(changes []model.Change, prices map[string]int64) *pgx.Batch {
 			o.LimitCents, o.Quantity, o.FilledQuantity, o.Status, created, o.Seq, closed)
 	}
 	for _, c := range candles {
-		batch.Queue(`INSERT INTO candles (symbol, minute, open_cents, high_cents, low_cents, close_cents, volume)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)
+		batch.Queue(`INSERT INTO candles (symbol, minute, open_cents, high_cents, low_cents, close_cents, volume, vwap_cents)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 			ON CONFLICT (symbol, minute) DO UPDATE SET open_cents = EXCLUDED.open_cents,
 				high_cents = EXCLUDED.high_cents, low_cents = EXCLUDED.low_cents,
-				close_cents = EXCLUDED.close_cents, volume = EXCLUDED.volume`,
-			c.Symbol, c.Timestamp, c.OpenCents, c.HighCents, c.LowCents, c.CloseCents, c.Volume)
+				close_cents = EXCLUDED.close_cents, volume = EXCLUDED.volume, vwap_cents = EXCLUDED.vwap_cents`,
+			c.Symbol, c.Timestamp, c.OpenCents, c.HighCents, c.LowCents, c.CloseCents, c.Volume, c.VWAPCents)
 	}
 	for symbol, price := range prices {
 		batch.Queue(`INSERT INTO last_prices (symbol, price_cents) VALUES ($1, $2)

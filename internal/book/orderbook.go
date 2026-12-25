@@ -111,10 +111,13 @@ matching:
 		if order.Type == model.OrderTypeLimit && bestAskLimit.Price > order.PriceCents {
 			break
 		}
-		// Order market tidak boleh melewati batas yang dananya dikunci, atau keluar
-		// dari rentang harganya.
-		if order.Type == model.OrderTypeMarket && (order.LimitCents > 0 && bestAskLimit.Price > order.LimitCents ||
-			!withinFill(order, bestAskLimit.Price)) {
+		// Order market tidak boleh melewati batas yang dananya dikunci.
+		if order.Type == model.OrderTypeMarket && order.LimitCents > 0 && bestAskLimit.Price > order.LimitCents {
+			break
+		}
+		// Tertahan pagar: sisanya dibatalkan, supaya book tidak tersilang.
+		if !withinFill(order, bestAskLimit.Price) {
+			order.Status = model.StatusCancelled
 			break
 		}
 
@@ -186,7 +189,7 @@ matching:
 	if order.Status == model.StatusCancelled {
 		return trades
 	}
-	if order.Type == model.OrderTypeLimit && order.Quantity-order.FilledQuantity > 0 {
+	if order.Type == model.OrderTypeLimit && !order.NoRest && order.Quantity-order.FilledQuantity > 0 {
 		limit, exists := ob.bidsMap[order.PriceCents]
 		if !exists {
 			limit = NewLimit(order.PriceCents)
@@ -196,8 +199,8 @@ matching:
 		element := limit.Orders.PushBack(order)
 		limit.TotalQuantity += (order.Quantity - order.FilledQuantity)
 		ob.ordersMap[order.ID] = element
-	} else if order.Type == model.OrderTypeMarket && order.Quantity-order.FilledQuantity > 0 {
-		// Remaining quantity of market order is cancelled/rejected
+	} else if order.Quantity-order.FilledQuantity > 0 {
+		// Sisa order market, atau order yang tidak boleh menunggu, dibatalkan.
 		order.Status = model.StatusCancelled
 	}
 
@@ -219,7 +222,9 @@ matching:
 		if order.Type == model.OrderTypeLimit && bestBidLimit.Price < order.PriceCents {
 			break
 		}
-		if order.Type == model.OrderTypeMarket && !withinFill(order, bestBidLimit.Price) {
+		// Tertahan pagar: sisanya dibatalkan, supaya book tidak tersilang.
+		if !withinFill(order, bestBidLimit.Price) {
+			order.Status = model.StatusCancelled
 			break
 		}
 
@@ -291,7 +296,7 @@ matching:
 	if order.Status == model.StatusCancelled {
 		return trades
 	}
-	if order.Type == model.OrderTypeLimit && order.Quantity-order.FilledQuantity > 0 {
+	if order.Type == model.OrderTypeLimit && !order.NoRest && order.Quantity-order.FilledQuantity > 0 {
 		limit, exists := ob.asksMap[order.PriceCents]
 		if !exists {
 			limit = NewLimit(order.PriceCents)
@@ -301,8 +306,8 @@ matching:
 		element := limit.Orders.PushBack(order)
 		limit.TotalQuantity += (order.Quantity - order.FilledQuantity)
 		ob.ordersMap[order.ID] = element
-	} else if order.Type == model.OrderTypeMarket && order.Quantity-order.FilledQuantity > 0 {
-		// Remaining quantity of market order is cancelled/rejected
+	} else if order.Quantity-order.FilledQuantity > 0 {
+		// Sisa order market, atau order yang tidak boleh menunggu, dibatalkan.
 		order.Status = model.StatusCancelled
 	}
 

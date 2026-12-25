@@ -227,6 +227,7 @@ func writeOrderError(w http.ResponseWriter, err error) {
 		risk.ErrInsufficientBalance, risk.ErrInsufficientPosition, risk.ErrNoLiquidity,
 		risk.ErrInvalidSide, risk.ErrInvalidType, risk.ErrMarketPrice, risk.ErrInvalidQuantity,
 		risk.ErrOrderExceedsLimit, risk.ErrInvalidOrderPrice, matching.ErrStopModify,
+		matching.ErrPriceFence,
 	} {
 		if errors.Is(err, clientError) {
 			writeError(w, http.StatusBadRequest, "risk check failed: "+err.Error())

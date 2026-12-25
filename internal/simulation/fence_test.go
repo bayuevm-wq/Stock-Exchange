@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,6 +33,8 @@ func TestFarOrdersStayUnfilledForADay(t *testing.T) {
 		}
 	}
 	coord, events := matching.NewEngineCoordinator(symbols, pm)
+	var clock atomic.Int64
+	coord.SetClock(func() time.Time { return time.Unix(0, clock.Load()) })
 	coord.Start()
 	defer coord.Stop()
 	sim := NewSimulator(coord, pm, symbols)
@@ -91,6 +94,7 @@ func TestFarOrdersStayUnfilledForADay(t *testing.T) {
 		moveNearBid(symbol)
 	}
 	for now := tick; now <= simulatedDay; now += tick {
+		clock.Store(int64(now))
 		for _, symbol := range symbols {
 			if now%(300*time.Millisecond) == 0 {
 				sim.noiseStep(symbol)

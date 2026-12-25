@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -81,8 +82,8 @@ func TestCandlesAndTickerSurviveKill(t *testing.T) {
 	}
 
 	trade(1000, 3)
-	trade(1200, 2)
-	trade(900, 1)
+	trade(1040, 2)
+	trade(970, 1)
 	time.Sleep(200 * time.Millisecond)
 	before := buyer.marketText("AAPL")
 	s.kill()
@@ -94,7 +95,7 @@ func TestCandlesAndTickerSurviveKill(t *testing.T) {
 	if after := buyer.marketText("AAPL"); after != before {
 		t.Fatalf("berubah sesudah menyala.\nsebelum: %s\nsesudah: %s", before, after)
 	}
-	trade(1100, 4)
+	trade(1020, 4)
 	time.Sleep(200 * time.Millisecond)
 	candles := buyer.candles("AAPL")
 	if len(candles) != 1 {
@@ -102,16 +103,42 @@ func TestCandlesAndTickerSurviveKill(t *testing.T) {
 	}
 	got := candles[0]
 	got.Timestamp = time.Time{}
-	if want := (candleView{Open: 1000, High: 1200, Low: 900, Close: 1100, Volume: 10}); got != want {
+	if want := (candleView{Open: 1000, High: 1040, Low: 970, Close: 1020, Volume: 10}); got != want {
 		t.Errorf("candle = %+v, seharusnya %+v", got, want)
 	}
 	ticker := buyer.ticker("AAPL")
 	gotTicker := []int64{*ticker.Last, *ticker.Change, *ticker.High, *ticker.Low, *ticker.Volume}
-	if want := []int64{1100, 100, 1200, 900, 10}; !slices.Equal(gotTicker, want) {
+	if want := []int64{1020, 20, 1040, 970, 10}; !slices.Equal(gotTicker, want) {
 		t.Errorf("ticker last/change/high/low/volume = %v, seharusnya %v", gotTicker, want)
 	}
 	if n := w.number(`SELECT count(*) FROM candles`); n != 1 || w.number(mismatchedCandles) != 0 {
 		t.Errorf("%d baris candle, atau tidak cocok dengan transaksi", n)
+	}
+}
+
+// Harga pasar dipulihkan dari candle 5 menit terakhir, atau dari harga terakhir
+// kalau tidak ada candle. Order LIMIT di luar pagar dibalas 400.
+func TestMarketPriceSurvivesRestart(t *testing.T) {
+	w := newWorld(t)
+	s := w.start(options{})
+	budi := w.signUp("budi")
+	s.shutdown()
+	insert := `INSERT INTO candles VALUES ('AAPL', date_trunc('minute', now()) - $1::interval, $2, $2, $2, $2, $3, $4)`
+	w.sql(insert, "2 minutes", 900, 3, 1000)
+	w.sql(insert, "1 minute", 1500, 1, 1200) // rata-rata tertimbang 1050
+	w.sql(`INSERT INTO last_prices VALUES ('AAPL', 1500), ('MSFT', 2000)`)
+	w.start(options{})
+
+	// Harga tertinggi yang diterima 5% di atas harga pasar.
+	for symbol, highest := range map[string]int64{"AAPL": 1102, "MSFT": 2100} {
+		budi.must(http.StatusAccepted, http.MethodPost, "/api/orders", orderBody(symbol, "BUY", "LIMIT", highest, 1, 0))
+		data := budi.must(http.StatusBadRequest, http.MethodPost, "/api/orders", orderBody(symbol, "BUY", "LIMIT", highest+1, 1, 0))
+		if !strings.Contains(string(data), "5% above the market price") {
+			t.Errorf("%s: pesan %s", symbol, data)
+		}
+	}
+	if got := budi.portfolio(); got.Reserved != 1102+2100 {
+		t.Errorf("terkunci %d sen", got.Reserved)
 	}
 }
 
@@ -120,7 +147,7 @@ func TestCandlesAndTickerSurviveKill(t *testing.T) {
 func TestTickerRestoredFromLastDayOnly(t *testing.T) {
 	w := newWorld(t)
 	w.start(options{}).shutdown()
-	insert := `INSERT INTO candles VALUES ('AAPL', date_trunc('minute', now()) - $1::interval, $2, $3, $4, $5, $6)`
+	insert := `INSERT INTO candles VALUES ('AAPL', date_trunc('minute', now()) - $1::interval, $2, $3, $4, $5, $6, 0)`
 	w.sql(insert, "25 hours", 9000, 9900, 8000, 9500, 1000) // di luar 24 jam
 	w.sql(insert, "23 hours", 1000, 1500, 800, 1200, 7)
 	w.sql(insert, "1 minute", 1200, 1300, 1100, 1250, 5)

@@ -14,6 +14,7 @@ import (
 var (
 	ErrEngineNotFound = errors.New("matching engine not found for symbol")
 	ErrStopModify     = errors.New("stop order cannot be modified; cancel it and place a new one")
+	ErrPriceFence     = errors.New("limit price is too far from the market price")
 )
 
 // Ledger menyimpan saldo dan kuncian. Engine memanggilnya di goroutine-nya
@@ -80,8 +81,12 @@ type replaceOrdersCmd struct {
 type restoreCmd struct {
 	orders    []model.Order // urut menurut Seq
 	lastPrice int64
-	candle    *model.Candlestick // candle terakhir yang tersimpan, bila ada
+	candles   []model.Candlestick // yang tersimpan, urut naik
 	done      chan struct{}
+}
+
+type marketPriceCmd struct {
+	res chan int64
 }
 
 type pingCmd struct {
@@ -111,7 +116,12 @@ type Engine struct {
 	fills []fill
 
 	// Candlestick tracking
-	currCandle *model.Candlestick
+	currCandle  *model.Candlestick
+	candleValue total // jumlah harga kali lembar di candle berjalan
+
+	price    marketPrice
+	clock    func() time.Time // waktu untuk harga pasar; tes menggantinya
+	botPrice int64            // harga transaksi terakhir yang melibatkan bot
 
 	// Thread-safe snapshot caching for HTTP reads
 	latestSnapshot *model.OrderBookSnapshot
@@ -132,11 +142,13 @@ func NewEngine(symbol string, eventChan chan<- *EngineEvent, ledger Ledger) *Eng
 		eventChan:  eventChan,
 		ledger:     ledger,
 		active:     false,
+		clock:      time.Now,
 	}
 	e.OrderBook.OnFill = func(trade *model.Trade, maker, taker *model.Order) {
 		// Candle dihitung sebelum ledger mencatat, supaya tersimpan bersama
 		// transaksinya.
 		e.updateCandle(trade)
+		e.price.add(e.clock(), trade.PriceCents, trade.Quantity)
 		candle := *e.currCandle
 		trade.Candle = &candle
 		// Diselesaikan saat itu juga, bukan lewat antrean event.
@@ -178,9 +190,11 @@ func (e *Engine) run() {
 		case *replaceOrdersCmd:
 			c.res <- e.handleReplaceOrders(c.userID, c.cancel, c.orders)
 		case *restoreCmd:
-			e.currCandle = c.candle
+			e.restorePrice(c.lastPrice, c.candles)
 			e.handleRestore(c.orders, c.lastPrice)
 			close(c.done)
+		case *marketPriceCmd:
+			c.res <- e.price.at(e.clock())
 		case *pingCmd:
 			c.res <- struct{}{}
 		case *countOrdersCmd:
@@ -195,7 +209,54 @@ func (e *Engine) run() {
 	}
 }
 
+// restorePrice melanjutkan candle terakhir dan harga pasar dari candle tersimpan,
+// atau dari harga terakhir kalau tidak ada candle.
+func (e *Engine) restorePrice(lastPrice int64, candles []model.Candlestick) {
+	e.price.last = lastPrice
+	for _, candle := range candles {
+		vwap := candle.VWAPCents
+		if vwap <= 0 {
+			vwap = candle.CloseCents
+		}
+		// Waktu tiap transaksi tidak disimpan: dianggap di akhir menitnya.
+		at := candle.Timestamp.Add(time.Minute - time.Second)
+		if now := e.clock(); at.After(now) {
+			at = now
+		}
+		e.price.add(at, vwap, candle.Volume)
+		current := candle
+		current.VWAPCents = vwap
+		e.currCandle, e.candleValue = &current, valueOf(vwap, candle.Volume)
+	}
+}
+
+// checkPrice menolak order LIMIT yang harganya merugikan pemiliknya lebih dari
+// pagar. Order seperti itu bisa menunggu di book dan menghalangi order lain.
+func (e *Engine) checkPrice(side model.Side, priceCents int64) error {
+	reference := e.price.at(e.clock())
+	if reference <= 0 || priceCents <= 0 {
+		return nil
+	}
+	lowestSell, highestBuy := fenceBounds(reference)
+	switch {
+	case side == model.SideBuy && priceCents > highestBuy:
+		return fmt.Errorf("%w: buy price %s is more than %d%% above the market price %s (highest allowed %s)", ErrPriceFence,
+			model.FormatCents(priceCents), fencePercent, model.FormatCents(reference), model.FormatCents(highestBuy))
+	case side == model.SideSell && priceCents < lowestSell:
+		return fmt.Errorf("%w: sell price %s is more than %d%% below the market price %s (lowest allowed %s)", ErrPriceFence,
+			model.FormatCents(priceCents), fencePercent, model.FormatCents(reference), model.FormatCents(lowestSell))
+	}
+	return nil
+}
+
 func (e *Engine) handlePlaceOrder(order *model.Order) error {
+	// STOP diperiksa saat terpicu, bukan sekarang.
+	if order.Type == model.OrderTypeLimit {
+		if err := e.checkPrice(order.Side, order.PriceCents); err != nil {
+			order.Status = model.StatusRejected
+			return err
+		}
+	}
 	if err := e.reserve(order); err != nil {
 		return err
 	}
@@ -242,36 +303,30 @@ func (e *Engine) execute(order *model.Order) error {
 	return nil
 }
 
-// fencePercent adalah jarak terjauh dari harga terakhir yang boleh mengisi order
-// MARKET.
-const fencePercent = 5
-
-// fence membatasi rentang harga order MARKET di sekitar harga transaksi terakhir
-// saat order mulai diproses, dibulatkan ke dalam. Sebelum ada transaksi sama
-// sekali, beli sudah dibatasi dari ask terbaik oleh dana yang dikunci, dan jual
-// memakai bid terbaik sebagai acuan.
+// fence membatasi harga lawan yang boleh diambil order, dari harga pasar saat
+// order mulai diproses. Harga yang menguntungkan pemesan selalu boleh. Sebelum
+// ada harga sama sekali, beli sudah dibatasi dana yang dikunci, dan jual memakai
+// bid terbaik sebagai acuan.
 func (e *Engine) fence(order *model.Order) {
-	reference := e.lastPrice
+	reference := e.price.at(e.clock())
 	if reference <= 0 && order.Side == model.SideSell {
 		reference, _, _ = e.OrderBook.GetSpread()
 	}
 	if reference <= 0 {
 		return
 	}
-	low := (reference*(100-fencePercent) + 99) / 100
-	high := reference * (100 + fencePercent) / 100
-	order.MinFillCents = max(order.MinFillCents, low)
-	if order.MaxFillCents == 0 || high < order.MaxFillCents {
-		order.MaxFillCents = high
+	lowestSell, highestBuy := fenceBounds(reference)
+	if order.Side == model.SideSell {
+		order.MinFillCents = max(order.MinFillCents, lowestSell)
+	} else if order.MaxFillCents == 0 || highestBuy < order.MaxFillCents {
+		order.MaxFillCents = highestBuy
 	}
 }
 
 // match mencocokkan order dengan book dan mengirim event order serta
 // transaksinya. traded berarti harga terakhir mungkin berubah.
 func (e *Engine) match(order *model.Order) (traded bool, err error) {
-	if order.Type == model.OrderTypeMarket {
-		e.fence(order)
-	}
+	e.fence(order)
 	_, err = e.OrderBook.AddOrder(order)
 	fills := e.takeFills()
 	if err != nil {
@@ -284,7 +339,7 @@ func (e *Engine) match(order *model.Order) (traded bool, err error) {
 	e.publishAccepted(order)
 	e.publishFills(fills)
 	if order.Status == model.StatusCancelled {
-		// Sisa yang hangus: order market, atau order yang bertemu order sendiri.
+		// Sisa yang hangus: order market, tertahan pagar, atau bertemu order sendiri.
 		e.ledger.Release(order.ID, order)
 		e.publishOrder(EventOrderCancelled, order)
 	}
@@ -323,6 +378,11 @@ func (e *Engine) handleReplaceOrders(userID int64, cancel []string, orders []*mo
 	return errors.Join(errs...)
 }
 
+func (e *Engine) isBot(userID int64) bool {
+	bots, ok := e.ledger.(interface{ IsBot(int64) bool })
+	return ok && bots.IsBot(userID)
+}
+
 func (e *Engine) takeFills() []fill {
 	fills := e.fills
 	e.fills = nil
@@ -343,6 +403,9 @@ func (e *Engine) publishFills(fills []fill) {
 		f := &fills[i]
 		e.snapMu.Lock()
 		e.lastPrice = f.trade.PriceCents
+		if e.isBot(f.trade.BuyerID) || e.isBot(f.trade.SellerID) {
+			e.botPrice = f.trade.PriceCents
+		}
 		e.snapMu.Unlock()
 		trade := f.trade
 		e.publishEvent(EventTrade, &trade)
@@ -404,11 +467,15 @@ func (e *Engine) handleModifyOrder(userID int64, orderID string, newPriceCents, 
 	if !ok || order.UserID != userID {
 		return book.ErrOrderNotFound
 	}
+	if err := e.checkPrice(order.Side, newPriceCents); err != nil {
+		return err
+	}
 	// Cancel and replace: order pengganti antre dari belakang.
 	old := *order
 	old.Status = model.StatusCancelled
 	replacement := *order
 	replacement.Revision++
+	replacement.MinFillCents, replacement.MaxFillCents = 0, 0
 	replacement.FilledQuantity, replacement.Status, replacement.CreatedAt = 0, model.StatusPending, now()
 	replacement.PriceCents, replacement.Quantity = newPriceCents, newQuantity
 	if replacement.Side == model.SideBuy {
@@ -452,6 +519,8 @@ func (e *Engine) checkStopOrders() {
 		// Convert to limit or market order
 		if order.PriceCents > 0 {
 			order.Type = model.OrderTypeLimit
+			// Harga limit di luar pagar: isi yang bisa, sisanya tidak menunggu.
+			order.NoRest = e.checkPrice(order.Side, order.PriceCents) != nil
 		} else {
 			order.Type = model.OrderTypeMarket
 		}
@@ -484,6 +553,8 @@ func (e *Engine) handleRestore(orders []model.Order, lastPrice int64) {
 			e.ledger.Release(order.ID, &order)
 			e.publishOrder(EventOrderCancelled, &order)
 		default:
+			// Hanya yang bertemu lawan yang mengambil likuiditas di sini.
+			e.fence(&order)
 			e.OrderBook.Restore(&order)
 			if fills := e.takeFills(); len(fills) > 0 {
 				traded = true
@@ -520,6 +591,7 @@ func (e *Engine) updateCandle(trade *model.Trade) {
 			CloseCents: trade.PriceCents,
 			Volume:     trade.Quantity,
 		}
+		e.candleValue = total{}
 	} else {
 		// Update existing candle
 		if trade.PriceCents > e.currCandle.HighCents {
@@ -531,6 +603,8 @@ func (e *Engine) updateCandle(trade *model.Trade) {
 		e.currCandle.CloseCents = trade.PriceCents
 		e.currCandle.Volume += trade.Quantity
 	}
+	e.candleValue = e.candleValue.add(valueOf(trade.PriceCents, trade.Quantity))
+	e.currCandle.VWAPCents = e.candleValue.average(e.currCandle.Volume)
 }
 
 func (e *Engine) publishOrder(t EventType, order *model.Order) {
@@ -725,12 +799,17 @@ func (ec *EngineCoordinator) Restore(orders []model.Order, lastPrices map[string
 		}
 		bySymbol[order.Symbol] = append(bySymbol[order.Symbol], order)
 	}
-	latest := make(map[string]*model.Candlestick)
+	// Hanya rentang harga pasar sebelum candle terakhir tiap saham yang dipakai.
+	recent := make(map[string][]model.Candlestick)
 	for _, candle := range candles { // urut naik per saham
-		latest[candle.Symbol] = &candle
+		kept := append(recent[candle.Symbol], candle)
+		for candle.Timestamp.Sub(kept[0].Timestamp) >= priceWindow {
+			kept = kept[1:]
+		}
+		recent[candle.Symbol] = kept
 	}
 	for symbol, eng := range ec.engines {
-		cmd := &restoreCmd{orders: bySymbol[symbol], lastPrice: lastPrices[symbol], candle: latest[symbol], done: make(chan struct{})}
+		cmd := &restoreCmd{orders: bySymbol[symbol], lastPrice: lastPrices[symbol], candles: recent[symbol], done: make(chan struct{})}
 		eng.inChan <- cmd
 		<-cmd.done
 	}
@@ -794,6 +873,43 @@ func (ec *EngineCoordinator) GetSnapshot(symbol string, depth int) (*model.Order
 	// Wait, we can implement that by modifying `Engine` to have a `latestSnapshot *model.OrderBookSnapshot` and a mutex.
 	// Let's do that! Let's check how we can add this. We can write a custom getter/setter in the engine.
 	return eng.GetLatestSnapshot(), nil
+}
+
+// MarketPrice adalah rata-rata harga tertimbang volume dari transaksi 5 menit
+// terakhir, atau nilai terakhirnya kalau tidak ada transaksi; 0 bila belum pernah
+// ada harga. Pagar harga dihitung dari nilai ini.
+func (ec *EngineCoordinator) MarketPrice(symbol string) int64 {
+	ec.mu.RLock()
+	defer ec.mu.RUnlock()
+	eng, exists := ec.engines[symbol]
+	if !exists {
+		return 0
+	}
+	cmd := &marketPriceCmd{res: make(chan int64, 1)}
+	eng.inChan <- cmd
+	return <-cmd.res
+}
+
+// LastBotPrice adalah harga transaksi terakhir yang melibatkan bot; 0 bila belum
+// ada. Transaksi antar-pengguna tidak mengubahnya.
+func (ec *EngineCoordinator) LastBotPrice(symbol string) int64 {
+	ec.mu.RLock()
+	defer ec.mu.RUnlock()
+	eng, exists := ec.engines[symbol]
+	if !exists {
+		return 0
+	}
+	eng.snapMu.RLock()
+	defer eng.snapMu.RUnlock()
+	return eng.botPrice
+}
+
+// SetClock mengganti waktu yang dipakai harga pasar, supaya simulasi berjam-jam
+// bisa dijalankan dalam hitungan detik. Dipanggil sebelum Start.
+func (ec *EngineCoordinator) SetClock(clock func() time.Time) {
+	for _, eng := range ec.engines {
+		eng.clock = clock
+	}
 }
 
 // LastTradePrice mengembalikan 0 bila belum pernah ada transaksi.

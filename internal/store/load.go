@@ -97,13 +97,13 @@ func (s *Store) Load(ctx context.Context) (*State, error) {
 			state.Trades = append(state.Trades, t)
 			return scanErr
 		})
-	each(`SELECT c.symbol, c.minute, c.open_cents, c.high_cents, c.low_cents, c.close_cents, c.volume
+	each(`SELECT c.symbol, c.minute, c.open_cents, c.high_cents, c.low_cents, c.close_cents, c.volume, c.vwap_cents
 		FROM last_prices p CROSS JOIN LATERAL (
 			SELECT * FROM candles WHERE symbol = p.symbol ORDER BY minute DESC LIMIT `+strconv.Itoa(loadedCandles)+`) c
 		ORDER BY c.symbol, c.minute`,
 		func(rows pgx.Rows) error {
 			var c model.Candlestick
-			scanErr := rows.Scan(&c.Symbol, &c.Timestamp, &c.OpenCents, &c.HighCents, &c.LowCents, &c.CloseCents, &c.Volume)
+			scanErr := rows.Scan(&c.Symbol, &c.Timestamp, &c.OpenCents, &c.HighCents, &c.LowCents, &c.CloseCents, &c.Volume, &c.VWAPCents)
 			state.Candles = append(state.Candles, c)
 			return scanErr
 		})

@@ -4,6 +4,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +22,8 @@ func TestBotsSurviveADay(t *testing.T) {
 	symbols := []string{"AAPL", "MSFT", "GOOG", "AMZN", "TSLA"}
 	pm := risk.NewPortfolioManager()
 	coord, events := matching.NewEngineCoordinator(symbols, pm)
+	var clock atomic.Int64
+	coord.SetClock(func() time.Time { return time.Unix(0, clock.Load()) })
 	coord.Start()
 	drained := make(chan struct{})
 	go func() {
@@ -65,6 +68,7 @@ func TestBotsSurviveADay(t *testing.T) {
 		prev[symbol] = new(int64)
 	}
 	for now := tick; now <= days*simulatedDay; now += tick {
+		clock.Store(int64(now))
 		for _, symbol := range symbols {
 			if now%(300*time.Millisecond) == 0 {
 				sim.noiseStep(symbol)

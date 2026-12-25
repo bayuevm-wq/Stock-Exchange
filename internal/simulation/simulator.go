@@ -274,11 +274,12 @@ func (s *Simulator) referencePrice(symbol string) int64 {
 	return startPrice(symbol)
 }
 
-// advanceReference mendekatkan harga acuan ke harga transaksi terakhir, paling
-// banyak maxReferenceMove per langkah.
+// advanceReference mendekatkan harga acuan ke harga transaksi terakhir yang
+// melibatkan bot, paling banyak 0,5% per langkah. Transaksi antar-pengguna
+// diabaikan, supaya pengguna tidak bisa menggiring harga bot.
 func (s *Simulator) advanceReference(symbol string) int64 {
 	price := s.referencePrice(symbol)
-	if last := s.coordinator.LastTradePrice(symbol); last > 0 {
+	if last := s.coordinator.LastBotPrice(symbol); last > 0 {
 		limit := max(price/referenceMoveDivisor, 1)
 		price = max(price+max(-limit, min(limit, last-price)), minPriceCents)
 	}
