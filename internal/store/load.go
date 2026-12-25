@@ -117,7 +117,10 @@ func (s *Store) Load(ctx context.Context) (*State, error) {
 	// Nomor urut order final selalu di bawah closed_seq-nya.
 	each(`SELECT GREATEST(
 			(SELECT max(seq) FROM orders WHERE status IN ('PENDING', 'PARTIALLY_FILLED')),
-			(SELECT max(closed_seq) FROM orders),
+			-- Per pengguna lewat orders_user. Indeks khusus closed_seq akan
+			-- menggoda planner memakainya untuk halaman riwayat.
+			(SELECT max(o.seq) FROM users u CROSS JOIN LATERAL (
+				SELECT max(closed_seq) AS seq FROM orders WHERE user_id = u.id) o),
 			(SELECT max(t.seq) FROM last_prices p CROSS JOIN LATERAL (
 				SELECT seq FROM trades WHERE symbol = p.symbol ORDER BY seq DESC LIMIT 1) t),
 			0)`,

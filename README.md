@@ -69,6 +69,16 @@ Belum disimpan: order, saldo, dan transaksi antar-bot. Jadi sesudah menyala ulan
 - Balasannya `{"items": [...], "next_cursor": "..."}`. Halaman berikutnya: `?cursor=<next_cursor>`; `null` berarti habis. `?limit=` bawaannya 50, paling banyak 100.
 - Sebelum menjawab, server menunggu perubahan yang sudah terjadi tersimpan, jadi order yang baru selesai selalu ada. Kalau lebih dari 1 detik, balasannya 503.
 
+Diukur di satu mesin Windows 11 dengan PostgreSQL 18 lokal (`go test -v -run LongHistory ./cmd/exchange`): 100.000 order selesai, 100.000 transaksi, dan candle 30 hari untuk lima saham.
+
+| | tanpa riwayat | dengan riwayat |
+|---|---|---|
+| Waktu sampai siap melayani | 0,56 d | 0,64 d |
+| Heap Go | 4,0 MB | 6,1 MB |
+| Memori proses (RSS) | 20,1 MB | 25,0 MB |
+
+Satu halaman riwayat (50 atau 100 baris, pertama maupun terdalam): median 3–4 ms, terlama 7 ms dari 20 permintaan.
+
 ## ❤️ Pemeriksaan Kesehatan
 
 `GET /healthz` membalas 200 `{"status":"ok"}` kalau database bisa ditulisi dan semua engine menjawab, selain itu 503 `{"status":"unavailable"}` tanpa rincian. Docker Compose memakainya sebagai healthcheck aplikasi.

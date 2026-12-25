@@ -4,10 +4,8 @@
 DROP INDEX trades_buyer, trades_seller;
 CREATE INDEX trades_buyer ON trades (buyer_id, seq);
 CREATE INDEX trades_seller ON trades (seller_id, seq);
--- Nomor urut terbesar dicari saat menyala tanpa membaca seluruh riwayat.
-CREATE INDEX orders_closed ON orders (closed_seq);
 
 -- +goose Down
-DROP INDEX orders_closed, trades_buyer, trades_seller;
+DROP INDEX trades_buyer, trades_seller;
 CREATE INDEX trades_buyer ON trades (buyer_id);
 CREATE INDEX trades_seller ON trades (seller_id);
