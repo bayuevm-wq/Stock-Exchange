@@ -32,6 +32,10 @@ import (
 // loopback, seperti banyak pengguna yang berbeda.
 const sourceAddresses = 1000
 
+// Saldo awal $10.000 habis oleh selisih harga beli dan jual dalam hitungan
+// detik, jadi pengguna benchmark diberi $10 miliar di database sementaranya.
+const balanceCents = 1_000_000_000_000
+
 var symbols = []string{"AAPL", "MSFT", "GOOG", "AMZN", "TSLA"}
 
 // scenario adalah satu pola order yang diulang tiap klien.
@@ -101,7 +105,7 @@ func postgresVersion(ctx context.Context, admin string) (string, error) {
 
 // serverEnvironment membuang pengaturan milik pemanggil, supaya server
 // benchmark tidak pernah memakai database atau akun yang sebenarnya.
-func serverEnvironment(database string, port int) []string {
+func serverEnvironment(database, secret string, port int) []string {
 	var env []string
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
@@ -111,8 +115,68 @@ func serverEnvironment(database string, port int) []string {
 			env = append(env, entry)
 		}
 	}
-	return append(env, "HOST=127.0.0.1", "PORT="+strconv.Itoa(port), "JWT_SECRET="+rand.Text()+rand.Text(),
+	return append(env, "HOST=127.0.0.1", "PORT="+strconv.Itoa(port), "JWT_SECRET="+secret,
 		"DATABASE_URL="+database, "SIMULATION_ENABLED=true")
+}
+
+// startServer menunggu sampai server melayani. stop mematikannya dan mencetak
+// baris log yang menandakan masalah; aman dipanggil lebih dari sekali.
+func startServer(ctx context.Context, binary string, env []string) (stop func(), err error) {
+	server := exec.Command(binary)
+	server.Env = env
+	logs, err := server.StderrPipe()
+	if err != nil {
+		return func() {}, err
+	}
+	if err := server.Start(); err != nil {
+		return func() {}, err
+	}
+	ready := make(chan struct{})
+	var problems []string
+	logged := make(chan struct{})
+	go func() {
+		defer close(logged)
+		lines := bufio.NewScanner(logs)
+		for lines.Scan() {
+			switch line := lines.Text(); {
+			case strings.Contains(line, "Gateway running"):
+				close(ready)
+			case strings.Contains(line, "[DATABASE]"), strings.Contains(line, "ditolak"), strings.Contains(line, "panic"):
+				problems = append(problems, line)
+			}
+		}
+	}()
+	stop = sync.OnceFunc(func() {
+		server.Process.Kill()
+		<-logged
+		server.Wait()
+		for _, line := range problems[:min(len(problems), 5)] {
+			fmt.Println("  log server:", line)
+		}
+	})
+	select {
+	case <-ready:
+		return stop, nil
+	case <-logged:
+		err = errors.New("server berhenti saat menyala")
+	case <-ctx.Done():
+		err = ctx.Err()
+	case <-time.After(30 * time.Second):
+		err = errors.New("server tidak siap")
+	}
+	stop()
+	return func() {}, err
+}
+
+// fund memberi saldo besar ke pengguna benchmark di database sementara.
+func fund(ctx context.Context, database string) error {
+	conn, err := pgx.Connect(ctx, database)
+	if err != nil {
+		return errors.New("database benchmark tidak bisa dihubungi")
+	}
+	defer conn.Close(ctx)
+	_, err = conn.Exec(ctx, "UPDATE users SET balance_cents = $1 WHERE username LIKE 'bench%'", int64(balanceCents))
+	return err
 }
 
 // run mengukur satu baris tabel, dengan server dan database yang baru.
@@ -130,53 +194,32 @@ func run(ctx context.Context, binary, admin string, s scenario, clients int, war
 	port := listener.Addr().(*net.TCPAddr).Port
 	listener.Close()
 
-	server := exec.Command(binary)
-	server.Env = serverEnvironment(database, port)
-	logs, err := server.StderrPipe()
+	// Daftar dulu, lalu beri saldo dan nyalakan ulang: saldo dibaca saat server
+	// menyala.
+	secret := rand.Text() + rand.Text()
+	env := serverEnvironment(database, secret, port)
+	stop, err := startServer(ctx, binary, env)
 	if err != nil {
 		return err
 	}
-	if err := server.Start(); err != nil {
-		return err
-	}
-	ready := make(chan struct{})
-	var problems []string
-	logged := make(chan struct{})
-	go func() {
-		defer close(logged)
-		lines := bufio.NewScanner(logs)
-		for lines.Scan() {
-			switch line := lines.Text(); {
-			case strings.Contains(line, "Gateway running"):
-				close(ready)
-			case strings.Contains(line, "[DATABASE]"), strings.Contains(line, "ditolak"), strings.Contains(line, "panic"):
-				problems = append(problems, line)
-			}
-		}
-	}()
-	defer func() {
-		server.Process.Kill()
-		<-logged
-		server.Wait()
-		for _, line := range problems[:min(len(problems), 5)] {
-			fmt.Println("  log server:", line)
-		}
-	}()
-	select {
-	case <-ready:
-	case <-logged:
-		return fmt.Errorf("server berhenti: %s", strings.Join(problems, "\n"))
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(30 * time.Second):
-		return errors.New("server tidak siap")
-	}
-
+	defer func() { stop() }()
 	base := fmt.Sprintf("http://127.0.0.1:%d", port)
 	workers := make([]*client, clients)
 	for i := range workers {
 		if workers[i], err = newClient(ctx, base, i, sourceAddresses/clients); err != nil {
 			return err
+		}
+	}
+	stop()
+	if err := fund(ctx, database); err != nil {
+		return err
+	}
+	if stop, err = startServer(ctx, binary, env); err != nil {
+		return err
+	}
+	for _, worker := range workers {
+		for _, source := range worker.addresses {
+			source.CloseIdleConnections()
 		}
 	}
 
