@@ -56,6 +56,10 @@ type Order struct {
 	// LimitCents adalah harga tertinggi per lembar yang boleh dibayar order beli,
 	// sebesar dana yang dikunci. Diisi modul risiko.
 	LimitCents int64 `json:"-"`
+	// MinFillCents dan MaxFillCents adalah rentang harga yang boleh mengisi order
+	// MARKET; 0 berarti tanpa batas. Sisa yang tidak terisi dibatalkan.
+	MinFillCents int64 `json:"-"`
+	MaxFillCents int64 `json:"-"`
 	// Seq adalah nomor urut antrean: menentukan giliran di harga yang sama.
 	Seq int64 `json:"-"`
 	// Revision naik tiap order diubah; revisi lama tetap ada di riwayat.

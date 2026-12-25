@@ -79,10 +79,8 @@ func TestRestartKeepsEverything(t *testing.T) {
 			time.Sleep(500 * time.Millisecond) // bot sudah mengisi book
 			budi.order("BUY", "MARKET", 0, 10, 0)
 			budi.order("SELL", "MARKET", 0, 3, 0)
-			// Sisanya tanpa bot: market order bot bisa mengisi order yang jauh dari
-			// pasar selagi market maker mengganti kuotasinya, sehingga datanya
-			// berubah di antara foto dan kill. Pemulihan selagi bot aktif diuji
-			// TestKillDuringLoad.
+			// Sisanya tanpa bot, supaya tidak ada yang berubah di antara foto dan
+			// kill. Pemulihan selagi bot aktif diuji TestKillDuringLoad.
 			s.shutdown()
 			s = w.start(options{})
 			limit := budi.order("BUY", "LIMIT", 1000, 5, 0)

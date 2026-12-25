@@ -88,6 +88,11 @@ func (ob *OrderBook) match(order *model.Order) []*model.Trade {
 	return ob.matchSellOrder(order)
 }
 
+// withinFill memeriksa harga lawan terhadap rentang harga order.
+func withinFill(order *model.Order, price int64) bool {
+	return price >= order.MinFillCents && (order.MaxFillCents == 0 || price <= order.MaxFillCents)
+}
+
 // now dibulatkan ke mikrodetik, ketelitian yang disimpan database.
 func now() time.Time { return time.Now().Truncate(time.Microsecond) }
 
@@ -106,8 +111,10 @@ matching:
 		if order.Type == model.OrderTypeLimit && bestAskLimit.Price > order.PriceCents {
 			break
 		}
-		// Order market tidak boleh melewati batas yang dananya dikunci.
-		if order.Type == model.OrderTypeMarket && order.LimitCents > 0 && bestAskLimit.Price > order.LimitCents {
+		// Order market tidak boleh melewati batas yang dananya dikunci, atau keluar
+		// dari rentang harganya.
+		if order.Type == model.OrderTypeMarket && (order.LimitCents > 0 && bestAskLimit.Price > order.LimitCents ||
+			!withinFill(order, bestAskLimit.Price)) {
 			break
 		}
 
@@ -210,6 +217,9 @@ matching:
 
 		// For limit orders, we cannot sell if the highest bid price is lower than our sell price
 		if order.Type == model.OrderTypeLimit && bestBidLimit.Price < order.PriceCents {
+			break
+		}
+		if order.Type == model.OrderTypeMarket && !withinFill(order, bestBidLimit.Price) {
 			break
 		}
 

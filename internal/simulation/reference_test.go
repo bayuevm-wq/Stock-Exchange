@@ -74,7 +74,7 @@ func TestReferenceFollowsTradesSlowly(t *testing.T) {
 
 // Order pengguna bukan sinyal bagi bot trend.
 func TestTrendBotIgnoresUserOrders(t *testing.T) {
-	sim, coord, _ := newTestSimulator(t, []string{"MSFT"})
+	sim, coord, events := newTestSimulator(t, []string{"MSFT"})
 	userOrder(coord, "U1", model.SideBuy, 100)
 	userOrder(coord, "U2", model.SideSell, 50000)
 
@@ -83,11 +83,10 @@ func TestTrendBotIgnoresUserOrders(t *testing.T) {
 	userOrder(coord, "U3", model.SideBuy, 40000)
 	sim.trendStep("MSFT", &prev)
 
-	counts, err := coord.OrdersByUser("MSFT")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n := counts[sim.botUsers[botTrend].ID]; n != 0 {
-		t.Errorf("bot trend memasang %d order hanya karena order pengguna", n)
+	// Order bot trend tidak menunggu di book, jadi diperiksa lewat event-nya.
+	for _, ev := range drain(events) {
+		if order, ok := ev.Data.(*model.Order); ok && order.UserID == sim.botUsers[botTrend].ID {
+			t.Fatalf("bot trend memasang order hanya karena order pengguna: %+v", order)
+		}
 	}
 }

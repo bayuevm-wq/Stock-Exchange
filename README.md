@@ -34,6 +34,13 @@ Arsitektur aplikasi ini dibangun dengan konsep *event-driven* yang memisahkan an
 6. **Market Simulator (Bot)**: Untuk menjaga agar kondisi pasar selalu memiliki likuiditas (simulasi yang hidup), `Simulator` berjalan di latar belakang menggunakan *goroutines*. Bot ini terus menempatkan dan membatalkan pesanan secara dinamis berdasarkan algoritma.
 7. **Pemantauan Metrik**: Metrik sistem seperti koneksi aktif dan jumlah pesanan yang dieksekusi terus diukur dan disajikan melalui endpoint `/metrics` untuk Prometheus.
 
+## 🛡️ Pagar Harga
+
+- Order MARKET, termasuk STOP yang berubah menjadi MARKET, tidak terisi lebih dari 5% dari harga transaksi terakhir saat order mulai diproses. Sisanya dibatalkan. Order LIMIT tidak dipagari.
+- Order MARKET beli tetap juga dibatasi ask terbaik + 5% (dana yang dikunci). Sebelum ada transaksi sama sekali, order MARKET jual dibatasi 5% di bawah bid terbaik.
+- Market maker mengganti semua kuotasinya dalam satu perintah engine, jadi order lain tidak pernah bertemu book yang kosong di tengah penggantian.
+- Bot selain market maker tidak terisi lebih dari 1% dari harga acuan bot.
+
 ## 🔐 Akun dan Batasan Akses
 
 - Username 3 sampai 30 karakter: huruf, angka, titik, garis bawah, atau strip. Unik tanpa membedakan huruf besar dan kecil. `admin` dan `sim_bot_*` tidak bisa didaftarkan.
