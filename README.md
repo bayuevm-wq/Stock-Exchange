@@ -69,6 +69,10 @@ Belum disimpan: order, saldo, dan transaksi antar-bot. Jadi sesudah menyala ulan
 - Balasannya `{"items": [...], "next_cursor": "..."}`. Halaman berikutnya: `?cursor=<next_cursor>`; `null` berarti habis. `?limit=` bawaannya 50, paling banyak 100.
 - Sebelum menjawab, server menunggu perubahan yang sudah terjadi tersimpan, jadi order yang baru selesai selalu ada. Kalau lebih dari 1 detik, balasannya 503.
 
+## ❤️ Pemeriksaan Kesehatan
+
+`GET /healthz` membalas 200 `{"status":"ok"}` kalau database bisa ditulisi dan semua engine menjawab, selain itu 503 `{"status":"unavailable"}` tanpa rincian. Docker Compose memakainya sebagai healthcheck aplikasi.
+
 ## 🚀 Panduan Menjalankan Aplikasi
 
 ### 0. Membuat `JWT_SECRET`

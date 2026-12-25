@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net"
 	"net/http"
@@ -62,6 +63,15 @@ func main() {
 	ready := func() bool { return !stopping.Load() && writer.Healthy() }
 	apiHandler.Accounts, apiHandler.Ready = db, ready
 	apiHandler.History, apiHandler.Saved = db, writer.WaitSaved
+	apiHandler.Health = func(ctx context.Context) error {
+		if !ready() {
+			return errors.New("sedang dimatikan, atau penulisan tertinggal")
+		}
+		if err := db.CheckWrite(ctx); err != nil {
+			return err
+		}
+		return coordinator.Ping(ctx)
+	}
 
 	// Siaran WebSocket boleh dibuang kalau antrean hub penuh.
 	apiHandler.Publish = func(event *matching.EngineEvent) {

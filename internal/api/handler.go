@@ -76,6 +76,8 @@ type APIHandler struct {
 	// Saved menunggu sampai semua perubahan yang sudah terjadi tersimpan. Nil
 	// berarti tidak ada yang perlu ditunggu.
 	Saved func(context.Context) error
+	// Health memeriksa database dan engine untuk /healthz.
+	Health func(context.Context) error
 
 	mu sync.RWMutex
 }

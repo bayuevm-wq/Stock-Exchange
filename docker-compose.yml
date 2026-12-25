@@ -18,6 +18,13 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    healthcheck:
+      # 200 hanya kalau database bisa ditulisi dan engine menjawab.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 30s
     # Waktu untuk menghabiskan antrean tulis saat dimatikan.
     stop_grace_period: 20s
     networks:

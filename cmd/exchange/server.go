@@ -45,6 +45,8 @@ func newHandler(apiHandler *api.APIHandler, hub *websocket.Hub, cfg config.Confi
 	mux.HandleFunc("POST /api/register", apiHandler.HandleRegister)
 	mux.HandleFunc("POST /api/login", apiHandler.HandleLogin)
 
+	mux.HandleFunc("GET /healthz", apiHandler.HandleHealth)
+
 	// Public Market Data
 	mux.HandleFunc("GET /api/market/orderbook/{symbol}", apiHandler.HandleGetOrderBook)
 	mux.HandleFunc("GET /api/market/ticker/{symbol}", apiHandler.HandleGetTicker)

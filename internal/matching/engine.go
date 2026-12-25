@@ -1,6 +1,7 @@
 package matching
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -81,6 +82,10 @@ type restoreCmd struct {
 	lastPrice int64
 	candle    *model.Candlestick // candle terakhir yang tersimpan, bila ada
 	done      chan struct{}
+}
+
+type pingCmd struct {
+	res chan struct{}
 }
 
 type countOrdersCmd struct {
@@ -176,6 +181,8 @@ func (e *Engine) run() {
 			e.currCandle = c.candle
 			e.handleRestore(c.orders, c.lastPrice)
 			close(c.done)
+		case *pingCmd:
+			c.res <- struct{}{}
 		case *countOrdersCmd:
 			c.res <- e.OrderBook.OrdersByUser()
 		case *activeOrdersCmd:
@@ -682,6 +689,27 @@ func (ec *EngineCoordinator) ReplaceOrders(symbol string, userID int64, cancel [
 	case <-time.After(5 * time.Second):
 		return errors.New("timeout replacing orders in matching engine queue")
 	}
+}
+
+// Ping memastikan setiap engine masih memproses perintah sebelum ctx berakhir.
+func (ec *EngineCoordinator) Ping(ctx context.Context) error {
+	ec.mu.RLock()
+	defer ec.mu.RUnlock()
+
+	for symbol, eng := range ec.engines {
+		cmd := &pingCmd{res: make(chan struct{}, 1)}
+		select {
+		case eng.inChan <- cmd:
+		case <-ctx.Done():
+			return fmt.Errorf("engine %s: %w", symbol, ctx.Err())
+		}
+		select {
+		case <-cmd.res:
+		case <-ctx.Done():
+			return fmt.Errorf("engine %s: %w", symbol, ctx.Err())
+		}
+	}
+	return nil
 }
 
 // Restore memasang lagi order aktif (urut menurut Seq) dan harga terakhir tiap
