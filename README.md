@@ -36,10 +36,15 @@ Arsitektur aplikasi ini dibangun dengan konsep *event-driven* yang memisahkan an
 
 ## 🛡️ Pagar Harga
 
-- Order MARKET, termasuk STOP yang berubah menjadi MARKET, tidak terisi lebih dari 5% dari harga transaksi terakhir saat order mulai diproses. Sisanya dibatalkan. Order LIMIT tidak dipagari.
-- Order MARKET beli tetap juga dibatasi ask terbaik + 5% (dana yang dikunci). Sebelum ada transaksi sama sekali, order MARKET jual dibatasi 5% di bawah bid terbaik.
-- Market maker mengganti semua kuotasinya dalam satu perintah engine, jadi order lain tidak pernah bertemu book yang kosong di tengah penggantian.
-- Bot selain market maker tidak terisi lebih dari 1% dari harga acuan bot.
+- **Harga pasar** tiap saham adalah rata-rata harga tertimbang volume dari transaksi 5 menit terakhir. Kalau 5 menit tidak ada transaksi, nilai terakhirnya dipakai.
+- Order yang mengambil likuiditas (MARKET, LIMIT, maupun STOP yang terpicu): pembeli tidak terisi di atas harga pasar + 5%, penjual tidak terisi di bawah harga pasar - 5%. Sisanya dibatalkan. Harga yang menguntungkan pemesan selalu boleh.
+- Order LIMIT baru atau yang diubah dibalas 400 kalau harga belinya di atas +5% atau harga jualnya di bawah -5%. Bid sangat rendah dan ask sangat tinggi boleh menunggu.
+- STOP dengan harga limit tidak diperiksa saat dipasang. Kalau saat terpicu harga limitnya di luar pagar, yang bisa diisi di dalam pagar diisi dan sisanya dibatalkan.
+- Order MARKET beli juga dibatasi ask terbaik + 5% (dana yang dikunci).
+- Harga acuan bot hanya mengikuti transaksi yang melibatkan bot. Bot selain market maker tidak terisi lebih dari 1% dari harga acuan itu.
+- Market maker mengganti semua kuotasinya dalam satu perintah engine. Kuotasinya tidak ditolak pagar, supaya perdagangan tidak berhenti kalau harga pasar menjauh dari harga acuan bot.
+
+**Batasnya:** harga pasar hanya seberat volume di jendelanya. Selagi bot berjalan jendelanya selalu berisi. Tanpa bot, atau tepat sesudah menyala ulang dari data yang lebih tua dari 5 menit, transaksi kecil antar-pengguna bisa menggeser harga pasar; dalam tes, 6 transaksi (63 lembar) sesudah 6 menit sepi menggesernya sekitar 16%.
 
 ## 🔐 Akun dan Batasan Akses
 
@@ -59,7 +64,7 @@ Disimpan di PostgreSQL: akun, saldo, posisi, order pengguna (aktif dan riwayat),
 - Mati normal (Ctrl+C atau SIGTERM) menyimpan semua perubahan sebelum keluar.
 - Hanya satu server per database.
 
-Juga disimpan: candle 1 menit, termasuk yang sedang berjalan, dalam transaksi database yang sama dengan transaksinya. Candle disimpan 30 hari; yang lebih lama dihapus saat menyala dan tiap jam. Sesudah menyala ulang, candle menit berjalan dilanjutkan, grafik memuat sampai 500 candle terakhir, dan ticker 24 jam (perubahan, tertinggi, terendah, volume) dihitung dari candle tersimpan.
+Juga disimpan: candle 1 menit (beserta rata-rata harga tertimbang volumenya, untuk memulihkan harga pasar), termasuk yang sedang berjalan, dalam transaksi database yang sama dengan transaksinya. Candle disimpan 30 hari; yang lebih lama dihapus saat menyala dan tiap jam. Sesudah menyala ulang, candle menit berjalan dilanjutkan, grafik memuat sampai 500 candle terakhir, dan ticker 24 jam (perubahan, tertinggi, terendah, volume) dihitung dari candle tersimpan.
 
 Belum disimpan: order, saldo, dan transaksi antar-bot. Jadi sesudah menyala ulang, daftar transaksi terakhir hanya berisi transaksi pengguna sampai ada transaksi baru.
 

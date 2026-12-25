@@ -290,6 +290,19 @@ Daftar ini menggantikan yang berbeda di bawahnya.
 - Semua tes lulus di CI.
 - `docker compose up --build` dari folder bersih langsung berfungsi.
 
+### Keputusan 5B: harga pasar dan pagar harga
+
+Ditambahkan sesudah review PR #8. Pagar 5% dari harga transaksi terakhir bisa dipakai dua akun untuk menghentikan pasar dengan satu lembar.
+
+1. Harga pasar adalah rata-rata harga tertimbang volume dari transaksi 5 menit terakhir. Kalau 5 menit tidak ada transaksi, nilai terakhirnya dipakai. Sesudah menyala ulang dipulihkan dari candle, atau dari harga terakhir kalau tidak ada candle.
+2. Pagar 5% dihitung dari harga pasar dan satu arah: pembeli tidak terisi di atas +5%, penjual tidak terisi di bawah -5%. Harga yang menguntungkan pemesan selalu boleh.
+3. Pagar berlaku untuk semua order yang mengambil likuiditas, termasuk LIMIT.
+4. Order LIMIT baru atau yang diubah dibalas 400 kalau harga belinya di atas +5% atau harga jualnya di bawah -5%. Kuotasi market maker tidak ditolak (tetapi tetap dipagari saat mengambil likuiditas), karena kalau harga pasar menjauh dari harga acuan bot, penolakan itu menghentikan perdagangan selamanya.
+5. STOP dengan harga limit tidak diperiksa saat dipasang. Saat terpicu, yang di dalam pagar terisi. Kalau harga limitnya di luar pagar, sisanya dibatalkan.
+6. Harga acuan bot hanya mengikuti transaksi yang melibatkan bot.
+
+Batas yang diketahui: harga pasar hanya seberat volume di jendelanya. Kalau bot mati, atau tepat sesudah menyala ulang dari data yang lebih tua dari 5 menit, beberapa transaksi kecil antar-pengguna bisa menggesernya.
+
 ---
 
 ## Tahap 6A: Ukur kecepatan dan perbarui README
