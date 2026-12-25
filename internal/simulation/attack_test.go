@@ -267,6 +267,7 @@ func TestBotsKeepTradingFarFromMarketPrice(t *testing.T) {
 				seller, buyer = buyer, seller
 			}
 			a.cancelAll("AAPL", attackerA, attackerB)
+			t.Logf("harga pasar bergeser %+.1f%% dari acuan bot", float64(a.coord.MarketPrice("AAPL")-reference)*100/float64(reference))
 			if moved := a.coord.MarketPrice("AAPL"); abs(moved-reference)*100 < reference*6 {
 				t.Fatalf("harga pasar %d belum menjauh dari acuan %d; tes tidak menguji apa pun", moved, reference)
 			}

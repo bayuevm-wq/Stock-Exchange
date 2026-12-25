@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -25,21 +26,24 @@ var (
 		[]string{"symbol"},
 	)
 
-	// MatchingLatencyHistogram tracks matching execution duration
+	// MatchingLatencyHistogram mencatat lama engine memproses satu order atau
+	// perintah, tanpa waktu menunggu di antrean engine. operation: place, cancel,
+	// modify, atau quote (satu kuotasi market maker).
 	MatchingLatencyHistogram = prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
-			Name:    "exchange_matching_latency_seconds",
-			Help:    "Duration of order matching logic in seconds.",
-			Buckets: prometheus.DefBuckets, // default: 0.005s to 10s
+			Name: "exchange_matching_latency_seconds",
+			Help: "Time the matching engine spends on one order or command, excluding queueing.",
+			Buckets: []float64{1e-6, 2.5e-6, 5e-6, 10e-6, 25e-6, 50e-6, 100e-6, 250e-6, 500e-6,
+				1e-3, 2.5e-3, 5e-3, 10e-3, 25e-3, 50e-3, 100e-3, 250e-3, 1},
 		},
-		[]string{"symbol"},
+		[]string{"symbol", "operation"},
 	)
 
 	// ActiveOrdersGauge tracks active orders in-memory
 	ActiveOrdersGauge = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Name: "exchange_active_orders",
-			Help: "Current number of active orders in the limit order book.",
+			Help: "Orders resting in the limit order book. Untriggered stop orders are not in the book.",
 		},
 		[]string{"symbol", "side"},
 	)
@@ -62,10 +66,38 @@ func init() {
 	prometheus.MustRegister(ActiveConnectionsGauge)
 }
 
-// TrackMatchingLatency helper to record timing in Prometheus
-func TrackMatchingLatency(symbol string, start time.Time) {
-	elapsed := time.Since(start).Seconds()
-	MatchingLatencyHistogram.WithLabelValues(symbol).Observe(elapsed)
+// writeQueue membaca antrean tulis database saat metrik diambil.
+type writeQueue struct {
+	length func() int
+	age    func() time.Duration
+}
+
+var queue atomic.Pointer[writeQueue]
+
+// WatchWriteQueue memberi sumber panjang antrean tulis dan usia perubahan
+// tertuanya. Tanpa database keduanya bernilai nol.
+func WatchWriteQueue(length func() int, age func() time.Duration) {
+	queue.Store(&writeQueue{length, age})
+}
+
+func queueValue(read func(*writeQueue) float64) func() float64 {
+	return func() float64 {
+		if q := queue.Load(); q != nil {
+			return read(q)
+		}
+		return 0
+	}
+}
+
+func init() {
+	prometheus.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "exchange_db_write_queue_length",
+		Help: "Changes waiting to be written to the database.",
+	}, queueValue(func(q *writeQueue) float64 { return float64(q.length()) })))
+	prometheus.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "exchange_db_write_queue_oldest_age_seconds",
+		Help: "Age of the oldest change not yet written to the database.",
+	}, queueValue(func(q *writeQueue) float64 { return q.age().Seconds() })))
 }
 
 // ReportOrderPlaced increments placement metrics

@@ -22,6 +22,8 @@ type OrderBook struct {
 	ordersMap map[string]*list.Element // maps OrderID to list element
 	bidsMap   map[int64]*Limit         // fast lookup for price level to Limit
 	asksMap   map[int64]*Limit         // fast lookup for price level to Limit
+	bidOrders int                      // jumlah order yang menunggu per sisi
+	askOrders int
 
 	// OnFill dipanggil di goroutine pemilik order book, tepat setelah satu
 	// transaksi mengubah maker dan taker. Penerima harus menyalin datanya.
@@ -158,6 +160,7 @@ matching:
 			if matchedOrder.FilledQuantity >= matchedOrder.Quantity {
 				matchedOrder.Status = model.StatusFilled
 				bestAskLimit.Orders.Remove(elem)
+				ob.askOrders--
 				delete(ob.ordersMap, matchedOrder.ID)
 			} else {
 				matchedOrder.Status = model.StatusPartiallyFilled
@@ -197,6 +200,7 @@ matching:
 			ob.bidsMap[order.PriceCents] = limit
 		}
 		element := limit.Orders.PushBack(order)
+		ob.bidOrders++
 		limit.TotalQuantity += (order.Quantity - order.FilledQuantity)
 		ob.ordersMap[order.ID] = element
 	} else if order.Quantity-order.FilledQuantity > 0 {
@@ -265,6 +269,7 @@ matching:
 			if matchedOrder.FilledQuantity >= matchedOrder.Quantity {
 				matchedOrder.Status = model.StatusFilled
 				bestBidLimit.Orders.Remove(elem)
+				ob.bidOrders--
 				delete(ob.ordersMap, matchedOrder.ID)
 			} else {
 				matchedOrder.Status = model.StatusPartiallyFilled
@@ -304,6 +309,7 @@ matching:
 			ob.asksMap[order.PriceCents] = limit
 		}
 		element := limit.Orders.PushBack(order)
+		ob.askOrders++
 		limit.TotalQuantity += (order.Quantity - order.FilledQuantity)
 		ob.ordersMap[order.ID] = element
 	} else if order.Quantity-order.FilledQuantity > 0 {
@@ -328,6 +334,7 @@ func (ob *OrderBook) CancelOrder(orderID string) bool {
 		limit, exists := ob.bidsMap[order.PriceCents]
 		if exists {
 			limit.Orders.Remove(elem)
+			ob.bidOrders--
 			limit.TotalQuantity -= remQty
 			if limit.Orders.Len() == 0 {
 				ob.bids.Remove(order.PriceCents)
@@ -338,6 +345,7 @@ func (ob *OrderBook) CancelOrder(orderID string) bool {
 		limit, exists := ob.asksMap[order.PriceCents]
 		if exists {
 			limit.Orders.Remove(elem)
+			ob.askOrders--
 			limit.TotalQuantity -= remQty
 			if limit.Orders.Len() == 0 {
 				ob.asks.Remove(order.PriceCents)
@@ -350,6 +358,9 @@ func (ob *OrderBook) CancelOrder(orderID string) bool {
 	order.Status = model.StatusCancelled
 	return true
 }
+
+// Counts adalah jumlah order yang menunggu di tiap sisi.
+func (ob *OrderBook) Counts() (bids, asks int) { return ob.bidOrders, ob.askOrders }
 
 // Orders mengembalikan salinan semua order yang menunggu di book.
 func (ob *OrderBook) Orders() []model.Order {

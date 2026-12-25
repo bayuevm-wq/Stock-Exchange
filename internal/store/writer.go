@@ -133,6 +133,17 @@ func (w *Writer) Pending() int {
 	return len(w.pending)
 }
 
+// OldestAge adalah lama menunggu perubahan tertua yang belum tersimpan; nol bila
+// antrean kosong.
+func (w *Writer) OldestAge() time.Duration {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.pending) == 0 {
+		return 0
+	}
+	return time.Since(w.pending[0].at)
+}
+
 func (w *Writer) Start() { go w.run() }
 
 func (w *Writer) run() {

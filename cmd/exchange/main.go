@@ -59,6 +59,7 @@ func main() {
 	}
 	writer := db.NewWriter(func(err error) { log.Fatalf("[DATABASE] server dimatikan: %v", err) })
 	portfolioManager.SetJournal(writer, saved.Seq)
+	metrics.WatchWriteQueue(writer.Pending, writer.OldestAge)
 	var stopping atomic.Bool
 	ready := func() bool { return !stopping.Load() && writer.Healthy() }
 	apiHandler.Accounts, apiHandler.Ready = db, ready
@@ -92,9 +93,7 @@ func main() {
 	// Decouples matching engine events from websocket broadcast and API processing
 	go func() {
 		for event := range eventChan {
-			// Record timing metrics for match operations
-			// (Since matching is fast, latency is updated inside engine.go,
-			// but we can update counters and gauges here)
+			// Latensi dan order aktif dicatat engine; di sini hanya penghitung.
 			switch event.Type {
 			case matching.EventTrade:
 				metrics.ReportTradeExecuted(event.Symbol)
