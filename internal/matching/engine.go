@@ -79,6 +79,7 @@ type replaceOrdersCmd struct {
 type restoreCmd struct {
 	orders    []model.Order // urut menurut Seq
 	lastPrice int64
+	candle    *model.Candlestick // candle terakhir yang tersimpan, bila ada
 	done      chan struct{}
 }
 
@@ -128,6 +129,11 @@ func NewEngine(symbol string, eventChan chan<- *EngineEvent, ledger Ledger) *Eng
 		active:     false,
 	}
 	e.OrderBook.OnFill = func(trade *model.Trade, maker, taker *model.Order) {
+		// Candle dihitung sebelum ledger mencatat, supaya tersimpan bersama
+		// transaksinya.
+		e.updateCandle(trade)
+		candle := *e.currCandle
+		trade.Candle = &candle
 		// Diselesaikan saat itu juga, bukan lewat antrean event.
 		e.ledger.ProcessTradeUpdates(trade, maker, taker)
 		e.fills = append(e.fills, fill{trade: *trade, maker: *maker, taker: *taker})
@@ -167,6 +173,7 @@ func (e *Engine) run() {
 		case *replaceOrdersCmd:
 			c.res <- e.handleReplaceOrders(c.userID, c.cancel, c.orders)
 		case *restoreCmd:
+			e.currCandle = c.candle
 			e.handleRestore(c.orders, c.lastPrice)
 			close(c.done)
 		case *countOrdersCmd:
@@ -334,7 +341,8 @@ func (e *Engine) publishFills(fills []fill) {
 		e.publishEvent(EventTrade, &trade)
 		e.publishOrder(EventOrderUpdated, &f.maker)
 		e.publishOrder(EventOrderUpdated, &f.taker)
-		e.updateCandle(&trade)
+		candle := *trade.Candle
+		e.publishEvent(EventCandleUpdate, &candle)
 	}
 }
 
@@ -492,11 +500,9 @@ func (e *Engine) updateCandle(trade *model.Trade) {
 	// Menit penuh, bukan Minute(): 09:15 dan 10:15 adalah candle berbeda.
 	minute := trade.ExecutedAt.Truncate(time.Minute)
 
-	if e.currCandle == nil || !e.currCandle.Timestamp.Equal(minute) {
-		if e.currCandle != nil {
-			// Publish final state of the previous candle
-			e.publishCandle()
-		}
+	// Jam yang mundur tidak membuka lagi menit lama: transaksinya masuk ke candle
+	// yang sedang berjalan.
+	if e.currCandle == nil || minute.After(e.currCandle.Timestamp) {
 		// Start new 1-minute candle
 		e.currCandle = &model.Candlestick{
 			Symbol:     e.Symbol,
@@ -518,14 +524,6 @@ func (e *Engine) updateCandle(trade *model.Trade) {
 		e.currCandle.CloseCents = trade.PriceCents
 		e.currCandle.Volume += trade.Quantity
 	}
-
-	// Always publish latest candle progress
-	e.publishCandle()
-}
-
-func (e *Engine) publishCandle() {
-	candle := *e.currCandle
-	e.publishEvent(EventCandleUpdate, &candle)
 }
 
 func (e *Engine) publishOrder(t EventType, order *model.Order) {
@@ -687,8 +685,8 @@ func (ec *EngineCoordinator) ReplaceOrders(symbol string, userID int64, cancel [
 }
 
 // Restore memasang lagi order aktif (urut menurut Seq) dan harga terakhir tiap
-// saham. Dipanggil sesudah Start dan sebelum ada perintah lain.
-func (ec *EngineCoordinator) Restore(orders []model.Order, lastPrices map[string]int64) error {
+// saham, dan melanjutkan candle terakhirnya. Dipanggil sesudah Start dan sebelum ada perintah lain.
+func (ec *EngineCoordinator) Restore(orders []model.Order, lastPrices map[string]int64, candles []model.Candlestick) error {
 	ec.mu.RLock()
 	defer ec.mu.RUnlock()
 
@@ -699,8 +697,12 @@ func (ec *EngineCoordinator) Restore(orders []model.Order, lastPrices map[string
 		}
 		bySymbol[order.Symbol] = append(bySymbol[order.Symbol], order)
 	}
+	latest := make(map[string]*model.Candlestick)
+	for _, candle := range candles { // urut naik per saham
+		latest[candle.Symbol] = &candle
+	}
 	for symbol, eng := range ec.engines {
-		cmd := &restoreCmd{orders: bySymbol[symbol], lastPrice: lastPrices[symbol], done: make(chan struct{})}
+		cmd := &restoreCmd{orders: bySymbol[symbol], lastPrice: lastPrices[symbol], candle: latest[symbol], done: make(chan struct{})}
 		eng.inChan <- cmd
 		<-cmd.done
 	}

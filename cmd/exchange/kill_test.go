@@ -95,6 +95,14 @@ var consistency = map[string]string{
 			+ (SELECT count(*) FROM users WHERE is_bot AND balance_cents <> 0)
 			+ (SELECT count(*) FROM trades t JOIN users b ON b.id = t.buyer_id JOIN users s ON s.id = t.seller_id
 				WHERE b.is_bot AND s.is_bot)`,
+	// Transaksi antar-bot tidak disimpan, jadi candle boleh lebih besar daripada
+	// transaksi tersimpan, tetapi tidak boleh kurang.
+	"candle kehilangan transaksi tersimpan": `
+		SELECT count(*) FROM (
+			SELECT symbol, date_trunc('minute', executed_at) AS minute, sum(quantity) AS volume,
+				max(price_cents) AS high, min(price_cents) AS low FROM trades GROUP BY 1, 2) t
+		LEFT JOIN candles c USING (symbol, minute)
+		WHERE c.volume IS NULL OR c.volume < t.volume OR c.high_cents < t.high OR c.low_cents > t.low`,
 	"jumlah terisi order tidak cocok dengan transaksi": `
 		SELECT count(*) FROM (
 			SELECT o.id FROM orders o GROUP BY o.id
@@ -143,6 +151,17 @@ func TestKillDuringLoad(t *testing.T) {
 		for rule, query := range consistency {
 			if n := w.number(query); n != 0 {
 				t.Fatalf("putaran %d: %s (%d baris)\n%s", round, rule, n, s.log)
+			}
+		}
+		// Grafik dan ticker yang dipulihkan sama dengan candle tersimpan.
+		for _, symbol := range []string{"AAPL", "MSFT"} {
+			var chart int64
+			for _, c := range users[0].candles(symbol) {
+				chart += c.Volume
+			}
+			stored := w.number(`SELECT sum(volume)::bigint FROM candles WHERE symbol = $1`, symbol)
+			if ticker := users[0].ticker(symbol); ticker.Volume == nil || *ticker.Volume != stored || chart != stored {
+				t.Fatalf("putaran %d, %s: volume tersimpan %d, grafik %d, ticker %+v", round, symbol, stored, chart, ticker)
 			}
 		}
 		// Yang dilayani API sama dengan yang tersimpan, dan dana terkunci sama

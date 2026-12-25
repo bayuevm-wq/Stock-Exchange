@@ -77,6 +77,9 @@ type Trade struct {
 	BuyerOrderID  string    `json:"-"`
 	SellerOrderID string    `json:"-"`
 	ExecutedAt    time.Time `json:"executed_at"`
+	// Candle adalah salinan candle menit ini sesudah transaksi ini, diisi engine
+	// supaya keduanya tersimpan bersama.
+	Candle *Candlestick `json:"-"`
 }
 
 type Position struct {

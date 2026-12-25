@@ -61,6 +61,7 @@ func (u *user) snapshot() string {
 		"open":      u.list("/api/orders/open"),
 		"history":   u.all("/api/orders/history"),
 		"trades":    u.all("/api/trades/history"),
+		"market":    u.marketText("AAPL"),
 	}, "", " ")
 	return string(data)
 }

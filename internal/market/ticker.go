@@ -59,6 +59,22 @@ func (t *Tracker) Add(trade model.Trade) model.MarketTicker {
 	return t.ticker(trade.Symbol)
 }
 
+// Restore mengisi rentang ticker dari candle tersimpan, urut naik per saham.
+// Dipanggil sebelum ada transaksi.
+func (t *Tracker) Restore(candles []model.Candlestick) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, c := range candles {
+		s := t.series[c.Symbol]
+		if s == nil {
+			s = &series{}
+			t.series[c.Symbol] = s
+		}
+		s.buckets = append(s.buckets, bucket{c.Timestamp, c.OpenCents, c.HighCents, c.LowCents, c.CloseCents, c.Volume})
+		s.last, s.lastAt = c.CloseCents, c.Timestamp
+	}
+}
+
 // Ticker mengembalikan ticker satu saham. Kolom yang belum punya data bernilai nil.
 func (t *Tracker) Ticker(symbol string) model.MarketTicker {
 	t.mu.Lock()

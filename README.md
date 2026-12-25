@@ -59,7 +59,9 @@ Disimpan di PostgreSQL: akun, saldo, posisi, order pengguna (aktif dan riwayat),
 - Mati normal (Ctrl+C atau SIGTERM) menyimpan semua perubahan sebelum keluar.
 - Hanya satu server per database.
 
-Belum disimpan: order, saldo, dan transaksi antar-bot; grafik candle; dan ringkasan ticker 24 jam. Jadi sesudah menyala ulang, daftar transaksi terakhir hanya berisi transaksi pengguna sampai ada transaksi baru.
+Juga disimpan: candle 1 menit, termasuk yang sedang berjalan, dalam transaksi database yang sama dengan transaksinya. Candle disimpan 30 hari; yang lebih lama dihapus saat menyala dan tiap jam. Sesudah menyala ulang, candle menit berjalan dilanjutkan, grafik memuat sampai 500 candle terakhir, dan ticker 24 jam (perubahan, tertinggi, terendah, volume) dihitung dari candle tersimpan.
+
+Belum disimpan: order, saldo, dan transaksi antar-bot. Jadi sesudah menyala ulang, daftar transaksi terakhir hanya berisi transaksi pengguna sampai ada transaksi baru.
 
 ## 📜 Riwayat
 

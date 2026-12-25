@@ -29,7 +29,8 @@ type Accounts interface {
 type Saved struct {
 	Users      []model.User
 	OpenOrders []model.Order
-	Trades     []model.Trade // urut terjadi
+	Trades     []model.Trade       // urut terjadi
+	Candles    []model.Candlestick // per saham, urut naik
 }
 
 // AdminUser adalah akun admin yang harus tersimpan. PasswordHash kosong berarti
@@ -70,6 +71,11 @@ func (h *APIHandler) Restore(saved Saved) {
 		trade := t
 		h.tradesHistory[trade.Symbol] = append(h.tradesHistory[trade.Symbol], &trade)
 	}
+	for _, c := range saved.Candles {
+		candle := c
+		h.storeCandle(&candle)
+	}
+	h.tickers.Restore(saved.Candles)
 }
 
 // addAccount mendaftarkan akun di memori, sekali per ID. Sesudah ini saldo hanya

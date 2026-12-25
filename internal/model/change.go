@@ -13,6 +13,7 @@ type Change struct {
 	Positions []Position
 	Trade     *Trade // nil bila perubahan ini bukan transaksi
 	TradeSeq  int64
+	Candles   []Candlestick
 }
 
 // OrderState adalah salinan satu order pada saat perubahan.

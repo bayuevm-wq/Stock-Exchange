@@ -158,17 +158,7 @@ func (h *APIHandler) StartEventConsumer(eventChan <-chan *matching.EngineEvent) 
 				}
 
 			case matching.EventCandleUpdate:
-				candle := event.Data.(*model.Candlestick)
-				candles := h.candlesMap[candle.Symbol]
-				if len(candles) > 0 && candles[len(candles)-1].Timestamp.Equal(candle.Timestamp) {
-					candles[len(candles)-1] = candle // Update current candle
-				} else {
-					h.candlesMap[candle.Symbol] = append(candles, candle)
-				}
-				// Limit candles history to last 500
-				if len(h.candlesMap[candle.Symbol]) > 500 {
-					h.candlesMap[candle.Symbol] = h.candlesMap[candle.Symbol][1:]
-				}
+				h.storeCandle(event.Data.(*model.Candlestick))
 
 			case matching.EventBookUpdate:
 				// Handled downstream via websockets or active engine coordinator snapshot query.
@@ -184,6 +174,24 @@ func (h *APIHandler) StartEventConsumer(eventChan <-chan *matching.EngineEvent) 
 			}
 		}
 	}()
+}
+
+// chartCandles adalah jumlah candle per saham yang disajikan.
+const chartCandles = 500
+
+// storeCandle memperbarui candle menit terakhir, atau menambah menit baru.
+// Pemanggil memegang h.mu.
+func (h *APIHandler) storeCandle(candle *model.Candlestick) {
+	candles := h.candlesMap[candle.Symbol]
+	if len(candles) > 0 && candles[len(candles)-1].Timestamp.Equal(candle.Timestamp) {
+		candles[len(candles)-1] = candle
+		return
+	}
+	candles = append(candles, candle)
+	if len(candles) > chartCandles {
+		candles = candles[1:]
+	}
+	h.candlesMap[candle.Symbol] = candles
 }
 
 // storeOrder menaruh order di daftar terbuka, atau mengeluarkannya bila statusnya

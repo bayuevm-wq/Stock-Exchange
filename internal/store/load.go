@@ -18,8 +18,9 @@ const recentTrades = 100
 type State struct {
 	Users      []model.User
 	Positions  []model.Position
-	Active     []model.Order // urut antrean
-	Trades     []model.Trade // urut terjadi
+	Active     []model.Order       // urut antrean
+	Trades     []model.Trade       // urut terjadi
+	Candles    []model.Candlestick // per saham, urut naik
 	LastPrices map[string]int64
 	Seq        int64 // nomor urut terbesar yang sudah tersimpan
 }
@@ -94,6 +95,16 @@ func (s *Store) Load(ctx context.Context) (*State, error) {
 			scanErr := rows.Scan(&t.ID, &t.BuyerID, &t.SellerID, &t.Symbol, &t.PriceCents, &t.Quantity,
 				&t.BuyerOrderID, &t.SellerOrderID, &t.ExecutedAt)
 			state.Trades = append(state.Trades, t)
+			return scanErr
+		})
+	each(`SELECT c.symbol, c.minute, c.open_cents, c.high_cents, c.low_cents, c.close_cents, c.volume
+		FROM last_prices p CROSS JOIN LATERAL (
+			SELECT * FROM candles WHERE symbol = p.symbol ORDER BY minute DESC LIMIT `+strconv.Itoa(loadedCandles)+`) c
+		ORDER BY c.symbol, c.minute`,
+		func(rows pgx.Rows) error {
+			var c model.Candlestick
+			scanErr := rows.Scan(&c.Symbol, &c.Timestamp, &c.OpenCents, &c.HighCents, &c.LowCents, &c.CloseCents, &c.Volume)
+			state.Candles = append(state.Candles, c)
 			return scanErr
 		})
 	each(`SELECT symbol, price_cents FROM last_prices`, func(rows pgx.Rows) error {
