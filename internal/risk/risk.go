@@ -133,6 +133,8 @@ type PortfolioManager struct {
 	positions    map[int64]map[string]*model.Position
 	lastPrices   map[string]int64
 	reservations map[string]*reservation // ID order -> kuncian
+	journal      model.Journal           // nil berarti tidak ada yang disimpan
+	seq          int64                   // nomor urut antrean terakhir
 	mu           sync.RWMutex
 }
 
@@ -260,12 +262,20 @@ func (pm *PortfolioManager) Reserve(order *model.Order, bestAskCents int64) erro
 	pm.lock(&r, r.quantity)
 	pm.reservations[order.ID] = &r
 	order.LimitCents = r.unitCents
+	order.Seq = pm.nextSeq()
+	var change model.Change
+	state := *order
+	state.Status = model.StatusPending
+	pm.addOrder(&change, &state)
+	pm.record(change)
 	return nil
 }
 
 // Replace menukar kuncian sebuah order LIMIT dengan kuncian untuk harga dan
 // jumlah barunya. Bila tidak cukup, kuncian lama tidak berubah.
-func (pm *PortfolioManager) Replace(orderID string, priceCents, quantity int64) error {
+// states, bila diberikan, adalah order lama (sudah dibatalkan) dan penggantinya.
+// Pengganti diberi nomor urut baru, karena antre dari belakang.
+func (pm *PortfolioManager) Replace(orderID string, priceCents, quantity int64, states ...*model.Order) error {
 	if err := ValidateAmounts(model.OrderTypeLimit, quantity, priceCents, 0); err != nil {
 		return err
 	}
@@ -287,17 +297,30 @@ func (pm *PortfolioManager) Replace(orderID string, priceCents, quantity int64) 
 	pm.lock(old, -old.quantity)
 	pm.lock(&next, next.quantity)
 	*old = next
+	if len(states) == 2 {
+		states[1].Seq = pm.nextSeq()
+		var change model.Change
+		pm.addOrder(&change, states[0])
+		pm.addOrder(&change, states[1])
+		pm.record(change)
+	}
 	return nil
 }
 
 // Release melepas sisa kuncian sebuah order. Aman dipanggil lebih dari sekali:
-// kuncian hanya dilepas satu kali.
-func (pm *PortfolioManager) Release(orderID string) {
+// kuncian hanya dilepas satu kali. state, bila diberikan, adalah keadaan akhir
+// ordernya.
+func (pm *PortfolioManager) Release(orderID string, state ...*model.Order) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 	if r, exists := pm.reservations[orderID]; exists {
 		pm.lock(r, -r.quantity)
 		delete(pm.reservations, orderID)
+		var change model.Change
+		for _, order := range state {
+			pm.addOrder(&change, order)
+		}
+		pm.record(change)
 	}
 }
 
@@ -356,7 +379,8 @@ func (pm *PortfolioManager) marketValue(pos *model.Position) int64 {
 // sebanyak yang terisi, lalu saldo, posisi, biaya, dan harga terakhir diubah.
 // Order beli yang terisi lebih murah dari batasnya mendapat selisihnya kembali,
 // karena yang dilepas adalah batas harga dan yang dibayar harga transaksi.
-func (pm *PortfolioManager) ProcessTradeUpdates(trade *model.Trade) {
+// orders adalah keadaan maker dan taker sesudah transaksi ini.
+func (pm *PortfolioManager) ProcessTradeUpdates(trade *model.Trade, orders ...*model.Order) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 
@@ -386,6 +410,35 @@ func (pm *PortfolioManager) ProcessTradeUpdates(trade *model.Trade) {
 			pos.Quantity = max(pos.Quantity-trade.Quantity, 0)
 		}
 	}
+
+	pm.recordTrade(trade, orders)
+}
+
+// recordTrade mencatat keadaan akhir kedua pihak. Pemanggil memegang pm.mu.
+func (pm *PortfolioManager) recordTrade(trade *model.Trade, orders []*model.Order) {
+	if pm.journal == nil {
+		return
+	}
+	pm.journal.SetPrice(trade.Symbol, trade.PriceCents)
+
+	var change model.Change
+	for _, userID := range []int64{trade.BuyerID, trade.SellerID} {
+		if !pm.persisted(userID) {
+			continue
+		}
+		change.Balances = append(change.Balances, model.Balance{UserID: userID, BalanceCents: pm.users[userID].BalanceCents})
+		if pos, exists := pm.positions[userID][trade.Symbol]; exists {
+			change.Positions = append(change.Positions, *pos)
+		}
+	}
+	if len(change.Balances) > 0 {
+		copyTrade := *trade
+		change.Trade, change.TradeSeq = &copyTrade, pm.nextSeq()
+	}
+	for _, order := range orders {
+		pm.addOrder(&change, order)
+	}
+	pm.record(change)
 }
 
 // GetLeaderboard calculates real-time equity (Balance + PortfolioValue) and returns rankings.

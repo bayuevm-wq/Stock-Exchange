@@ -56,6 +56,10 @@ type Order struct {
 	// LimitCents adalah harga tertinggi per lembar yang boleh dibayar order beli,
 	// sebesar dana yang dikunci. Diisi modul risiko.
 	LimitCents int64 `json:"-"`
+	// Seq adalah nomor urut antrean: menentukan giliran di harga yang sama.
+	Seq int64 `json:"-"`
+	// Revision naik tiap order diubah; revisi lama tetap ada di riwayat.
+	Revision int `json:"-"`
 }
 
 // Trade disiarkan ke siapa saja, jadi pengguna dan ordernya tidak ikut ditulis.

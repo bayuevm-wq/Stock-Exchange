@@ -12,6 +12,17 @@ jobs:
   backend:
     name: Backend
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          # Database sekali pakai di dalam job; tanpa password.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-interval 2s --health-retries 30
+    env:
+      TEST_DATABASE_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -56,6 +67,16 @@ jobs:
   e2e:
     name: E2E
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-interval 2s --health-retries 30
+    env:
+      TEST_DATABASE_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable
     defaults:
       run:
         working-directory: frontend
@@ -102,21 +123,48 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: docker build -t exchange .
-      - name: Tanpa JWT_SECRET harus gagal dengan jelas
+      - name: Tanpa rahasia harus gagal dengan jelas
         run: |
           if out="$(docker run --rm exchange 2>&1)"; then
             echo "Kontainer menyala tanpa JWT_SECRET"; exit 1
           fi
           echo "$out" | grep "JWT_SECRET belum diisi"
-          if out="$(docker compose config -q 2>&1)"; then
+          if out="$(POSTGRES_PASSWORD=x docker compose config -q 2>&1)"; then
             echo "Compose diterima tanpa JWT_SECRET"; exit 1
           fi
           echo "$out" | grep "JWT_SECRET belum diisi"
-      - name: Dengan kunci acak, menyala dan melayani
+          if out="$(JWT_SECRET=x docker compose config -q 2>&1)"; then
+            echo "Compose diterima tanpa POSTGRES_PASSWORD"; exit 1
+          fi
+          echo "$out" | grep "POSTGRES_PASSWORD belum diisi"
+      - name: Compose dari folder bersih, dan data bertahan
         run: |
-          JWT_SECRET="$(openssl rand -base64 32)"
-          export JWT_SECRET
-          docker compose config -q
-          docker run -d --name exchange -e JWT_SECRET -p 8080:8080 exchange
-          curl --retry 20 --retry-delay 1 --retry-all-errors -fsS http://localhost:8080/api/market/ticker/AAPL
-          docker rm -f exchange
+          printf 'JWT_SECRET=%s\nPOSTGRES_PASSWORD=%s\n' "$(openssl rand -base64 32)" "$(openssl rand -base64 24)" > .env
+          docker compose up -d --build
+          ready() {
+            curl --retry 30 --retry-delay 1 --retry-all-errors -fsS http://localhost:8080/api/market/ticker/AAPL
+          }
+          call() {
+            curl -fsS -H 'Content-Type: application/json' -d '{"username":"budi","password":"rahasia-tes"}' "http://localhost:8080/api/$1"
+          }
+          ready
+          call register
+          if docker compose port postgres 5432 2>/dev/null | grep -q ':[1-9]'; then
+            echo "Port database terbuka"; exit 1
+          fi
+          # Mati normal.
+          docker compose stop exchange-service
+          docker compose logs exchange-service | grep "Exchange system offline"
+          docker compose start exchange-service
+          ready
+          call login
+          # Mati paksa, lalu kontainer dibuat ulang.
+          docker compose kill exchange-service
+          docker compose up -d --force-recreate exchange-service
+          ready
+          call login
+      - name: Log kalau gagal
+        if: failure()
+        run: docker compose logs
+      - if: always()
+        run: docker compose down -v

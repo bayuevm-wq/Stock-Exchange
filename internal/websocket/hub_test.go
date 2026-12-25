@@ -72,6 +72,7 @@ func TestEveryFrameIsOneJSON(t *testing.T) {
 func TestSubscribeSendsKnownTickers(t *testing.T) {
 	hub := NewHub()
 	price := int64(1000)
+	hub.Symbols = []string{"AAPL", "MSFT"}
 	hub.Tickers = func() []model.MarketTicker {
 		return []model.MarketTicker{{Symbol: "AAPL", LastPriceCents: &price}, {Symbol: "MSFT", LastPriceCents: &price}}
 	}

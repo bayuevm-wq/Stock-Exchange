@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/antigravity/exchange/internal/book"
@@ -65,7 +64,11 @@ type APIHandler struct {
 	// Diisi sebelum StartEventConsumer.
 	Publish func(*matching.EngineEvent)
 
-	bootID string
+	// Accounts menyimpan akun ke database. Nil berarti akun hanya di memori.
+	Accounts Accounts
+	// Ready false berarti perubahan belum bisa disimpan: order baru dan
+	// pendaftaran dibalas 503. Pembatalan tetap jalan. Nil berarti selalu siap.
+	Ready func() bool
 
 	mu sync.RWMutex
 }
@@ -93,16 +96,15 @@ func NewAPIHandler(coord *matching.EngineCoordinator, pm *risk.PortfolioManager,
 		tradesHistory:   make(map[string][]*model.Trade),
 		candlesMap:      make(map[string][]*model.Candlestick),
 		tickers:         market.NewTracker(),
-		bootID:          rand.Text(),
 	}
 
 	handler.dummyHash = mustHash(handler, rand.Text())
 
 	// Akun admin hanya ada kalau ADMIN_PASSWORD diisi.
 	if cfg.AdminPassword != "" {
-		admin := &model.User{ID: 1, Username: "admin", BalanceCents: 10_000_000_000, IsAdmin: true} // $100 juta
+		admin := &model.User{ID: adminID, Username: "admin", BalanceCents: adminBalanceCents, IsAdmin: true}
 		handler.dbUsers["admin"] = admin
-		handler.dbUsersByID[1] = admin
+		handler.dbUsersByID[adminID] = admin
 		handler.userPasswords["admin"] = mustHash(handler, cfg.AdminPassword)
 		pm.AddUser(admin)
 	}
@@ -281,36 +283,25 @@ func (h *APIHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 
 	// bcrypt lambat: dihitung sebelum mengambil lock, supaya pemrosesan event
 	// tidak ikut menunggu.
+	if !h.ready(w) {
+		return
+	}
 	hash, err := h.hashPassword([]byte(req.Password))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to hash password")
 		return
 	}
 
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	// Diperiksa di bawah lock yang sama dengan penyimpanan.
-	if _, exists := h.dbUsers[key]; exists {
+	const balance = startingBalanceCents
+	id, err := h.createAccount(r.Context(), req.Username, hash)
+	if errors.Is(err, model.ErrUsernameTaken) {
 		writeError(w, http.StatusBadRequest, "user already exists")
 		return
 	}
-
-	id := atomic.AddInt64(&h.userIDs, 1)
-	user := &model.User{
-		ID:           id,
-		Username:     req.Username,
-		BalanceCents: 1_000_000, // Default initial cash balance of $10,000
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "database unavailable, try again")
+		return
 	}
-
-	h.dbUsers[key] = user
-	h.dbUsersByID[id] = user
-	h.userPasswords[key] = hash
-
-	balance := user.BalanceCents
-
-	// Add to portfolio manager. Sesudah ini saldo hanya boleh dibaca lewat manager.
-	h.portfolioManager.AddUser(user)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
@@ -353,7 +344,7 @@ func (h *APIHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, err := GenerateToken(h.jwtSecret, user.ID, user.Username, h.bootID)
+	token, err := GenerateToken(h.jwtSecret, user.ID, user.Username)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to generate token")
 		return
@@ -412,6 +403,9 @@ func (h *APIHandler) HandlePlaceOrder(w http.ResponseWriter, r *http.Request) {
 	// Bentuk order diperiksa di sini; saldo diperiksa dan dikunci di engine.
 	if err := risk.ValidateOrder(order); err != nil {
 		writeOrderError(w, err)
+		return
+	}
+	if !h.ready(w) {
 		return
 	}
 	placed, err := h.coordinator.PlaceOrder(order)
@@ -476,6 +470,10 @@ func (h *APIHandler) HandleModifyOrder(w http.ResponseWriter, r *http.Request) {
 	// Hanya order LIMIT yang menunggu di book, jadi harga wajib diisi.
 	if err := risk.ValidateAmounts(model.OrderTypeLimit, req.Quantity, req.PriceCents, 0); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	if !h.ready(w) {
 		return
 	}
 

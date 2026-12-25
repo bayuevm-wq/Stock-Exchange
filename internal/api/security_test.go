@@ -187,7 +187,7 @@ func TestUnknownUserLooksLikeWrongPassword(t *testing.T) {
 func TestTokenSignedWithOtherKeyIsRejected(t *testing.T) {
 	h := handlerWith(t, testConfig())
 	post(h.HandleRegister, "budi", "rahasia-tes")
-	forged, err := GenerateToken([]byte(rand.Text()+rand.Text()), 1001, "budi", h.bootID)
+	forged, err := GenerateToken([]byte(rand.Text()+rand.Text()), 1001, "budi")
 	if err != nil {
 		t.Fatal(err)
 	}

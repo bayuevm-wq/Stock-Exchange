@@ -13,7 +13,8 @@ export class Backend {
   async start() {
     this.process = spawn(resolve(BINARY), [], {
       // ALLOWED_ORIGINS kosong: web harus lolos lewat aturan asal yang sama.
-      env: { ...process.env, PORT: String(BACKEND_PORT), JWT_SECRET: jwtSecret, ALLOWED_ORIGINS: '' },
+      env: { ...process.env, HOST: '127.0.0.1', PORT: String(BACKEND_PORT), JWT_SECRET: jwtSecret, ALLOWED_ORIGINS: '',
+        DATABASE_URL: process.env.E2E_DATABASE_URL },
       stdio: 'ignore',
     });
     await expect

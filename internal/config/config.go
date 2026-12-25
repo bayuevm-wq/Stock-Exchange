@@ -30,7 +30,9 @@ Untuk Docker Compose, tulis JWT_SECRET=<nilai> di berkas .env (contoh: .env.exam
 
 type Config struct {
 	JWTSecret     []byte
-	AdminPassword string // kosong berarti tidak ada akun admin
+	AdminPassword string // kosong berarti admin tidak bisa login
+	// DatabaseURL memuat alamat PostgreSQL; jangan pernah ditampilkan.
+	DatabaseURL string
 	// AllowedOrigins adalah asal lain yang boleh memakai API dan WebSocket,
 	// selain asal yang sama dengan server.
 	AllowedOrigins []string
@@ -76,6 +78,12 @@ func Load(getenv func(string) string) (Config, error) {
 				" (tulis seperti https://contoh.com, pisahkan dengan koma; * tidak diterima)")
 		}
 		cfg.AllowedOrigins = append(cfg.AllowedOrigins, strings.ToLower(origin))
+	}
+	// Diperiksa terakhir, supaya pesan untuk pengaturan lain tidak tertutup.
+	cfg.DatabaseURL = getenv("DATABASE_URL")
+	if cfg.DatabaseURL == "" {
+		return cfg, errors.New("DATABASE_URL belum diisi. Contoh: postgres://postgres@localhost:5432/exchange?sslmode=disable " +
+			"(password lewat PGPASSWORD atau di dalam alamat). Lihat README")
 	}
 	return cfg, nil
 }

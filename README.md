@@ -18,7 +18,7 @@ Sistem bursa saham real-time dengan arsitektur berkinerja tinggi. Proyek ini dil
 - **Backend**: Golang (Go 1.22+ dengan ServeMux)
 - **Frontend**: React 19, TypeScript, Vite, Tailwind CSS, Zustand, Lightweight Charts
 - **Mobile**: Android (Kotlin, Jetpack Compose)
-- **Database & Cache**: PostgreSQL, Redis
+- **Database**: PostgreSQL 16 (pgx, migrasi goose)
 - **Monitoring**: Prometheus, Grafana
 - **Infrastruktur**: Docker & Docker Compose
 
@@ -38,9 +38,21 @@ Arsitektur aplikasi ini dibangun dengan konsep *event-driven* yang memisahkan an
 
 - Username 3 sampai 30 karakter: huruf, angka, titik, garis bawah, atau strip. Unik tanpa membedakan huruf besar dan kecil. `admin` dan `sim_bot_*` tidak bisa didaftarkan.
 - Password minimal 8 karakter dan paling banyak 72 byte (batas bcrypt).
+- WebSocket: hanya topik dan saham yang dikenal yang diterima, paling banyak 20 pesan per detik (lonjakan 60) per koneksi. Koneksi yang melanggar 20 kali ditutup.
 - WebSocket: kanal publik tidak perlu login. Untuk kanal pribadi, pesan pertama `{"action":"auth","token":"..."}`. Token di alamat diabaikan.
 - Isi permintaan paling besar 16 KB.
-- Akun disimpan di memori, jadi hilang saat server dimatikan.
+- Login berlaku 24 jam, juga sesudah server menyala ulang. Mengganti `ADMIN_PASSWORD` tidak mencabut token admin yang sudah dibuat; mengosongkannya mencabut.
+
+## 💾 Penyimpanan Data
+
+Disimpan di PostgreSQL: akun, saldo, posisi, order pengguna (aktif dan riwayat), transaksi yang melibatkan pengguna, dan harga terakhir tiap saham. Sesudah menyala ulang, order aktif antre lagi sesuai urutan semula.
+
+- Engine tidak menunggu database. Perubahan ditulis tiap paling lama 50 ms, jadi kalau server mati mendadak, kira-kira 50 ms terakhir bisa hilang. Data yang tersimpan tetap konsisten: saldo dan posisi selalu cocok dengan transaksinya. Order yang terpotong di tengah jalan dituntaskan saat menyala (order MARKET dibatalkan sisanya).
+- Kalau database putus, order baru, ubah order, dan pendaftaran dibalas 503, dan bot berhenti sementara. Pembatalan tetap jalan.
+- Mati normal (Ctrl+C atau SIGTERM) menyimpan semua perubahan sebelum keluar.
+- Hanya satu server per database.
+
+Belum disimpan: order, saldo, dan transaksi antar-bot; grafik candle; dan ringkasan ticker 24 jam. Jadi sesudah menyala ulang, daftar transaksi terakhir hanya berisi transaksi pengguna sampai ada transaksi baru.
 
 ## 🚀 Panduan Menjalankan Aplikasi
 
@@ -59,6 +71,8 @@ Di Linux atau macOS: `export JWT_SECRET="$(openssl rand -base64 32)"`.
 | Variable | Wajib | Isi |
 |---|---|---|
 | `JWT_SECRET` | ya | minimal 32 karakter acak |
+| `DATABASE_URL` | ya | alamat PostgreSQL; password boleh di dalamnya atau lewat `PGPASSWORD` |
+| `HOST` | tidak | alamat yang didengarkan; kosong berarti semua antarmuka |
 | `ADMIN_PASSWORD` | tidak | minimal 12 karakter; akun `admin` hanya dibuat kalau diisi |
 | `ALLOWED_ORIGINS` | tidak | asal lain yang boleh memakai API dan WebSocket, dipisah koma; kosong berarti hanya asal yang sama |
 | `PORT` | tidak | bawaan 8080 |
@@ -66,24 +80,35 @@ Di Linux atau macOS: `export JWT_SECRET="$(openssl rand -base64 32)"`.
 
 ### 1a. Menjalankan backend tanpa Docker
 
-Di terminal yang sama dengan langkah 0, dari *root* proyek:
+Perlu PostgreSQL 16 atau lebih baru yang sedang berjalan. Buat database sekali saja (`psql` ada di folder `bin` PostgreSQL):
 
 ```powershell
+$env:PGPASSWORD = Read-Host "Password user postgres"
+psql -h localhost -U postgres -c "CREATE DATABASE exchange"
+```
+
+Lalu di terminal yang sama dengan langkah 0, dari *root* proyek:
+
+```powershell
+$env:DATABASE_URL = "postgres://postgres@localhost:5432/exchange?sslmode=disable"
 go run ./cmd/exchange
 ```
 
+Tabel dibuat sendiri saat server menyala. Hentikan dengan Ctrl+C.
+
 ### 1b. Atau dengan Docker Compose
 
-Compose membaca `JWT_SECRET` dari berkas `.env` (contoh: `.env.example`) dan gagal dengan pesan jelas kalau belum ada. Membuat `.env` sesudah langkah 0 di PowerShell:
+Compose membaca `JWT_SECRET` dan `POSTGRES_PASSWORD` dari berkas `.env` (contoh: `.env.example`) dan gagal dengan pesan jelas kalau belum ada. Membuat `.env` sesudah langkah 0 di PowerShell:
 
 ```powershell
-"JWT_SECRET=$env:JWT_SECRET" | Out-File -Encoding ascii .env
+$db = New-Object byte[] 24
+[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($db)
+"JWT_SECRET=$env:JWT_SECRET", "POSTGRES_PASSWORD=$([Convert]::ToBase64String($db))" | Out-File -Encoding ascii .env
 docker compose up -d --build
 ```
 Layanan yang akan otomatis berjalan:
 - **API Server & WebSocket Gateway**: `http://localhost:8080`
-- **PostgreSQL**: `localhost:5432`
-- **Redis**: `localhost:6379`
+- **PostgreSQL**: hanya di dalam jaringan Compose, portnya tidak dibuka
 - **Prometheus**: `http://localhost:9090`
 - **Grafana**: `http://localhost:3000`
 
@@ -95,6 +120,10 @@ npm install
 npm run dev
 ```
 Buka *browser* dan akses dashboard di `http://localhost:5173`.
+
+### Tes database
+
+Isi `TEST_DATABASE_URL` dengan alamat PostgreSQL yang boleh membuat database (misalnya database `postgres`). Tes membuat dan menghapus database sementaranya sendiri. Tanpa variabel ini tes database dilewati (di CI gagal). Tes E2E di `frontend/` juga memerlukannya.
 
 ### 3. Simulasi Pasar
 Secara default, variabel lingkungan `SIMULATION_ENABLED=true` diaktifkan di *backend*, sehingga bot akan otomatis mengisi *order book*. Anda bisa langsung melihat pergerakan harga, pesanan yang mengalir di *order book*, dan grafik harga (*candlesticks*) yang bergerak secara *real-time* di *dashboard*.

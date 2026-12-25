@@ -20,9 +20,11 @@ var (
 // saldo, posisi, dan kuncian sudah final.
 type Ledger interface {
 	Reserve(order *model.Order, bestAskCents int64) error
-	Replace(orderID string, priceCents, quantity int64) error
-	ProcessTradeUpdates(trade *model.Trade)
-	Release(orderID string)
+	// Activate memberi order STOP yang terpicu tempat baru di antrean.
+	Activate(order *model.Order)
+	Replace(orderID string, priceCents, quantity int64, states ...*model.Order) error
+	ProcessTradeUpdates(trade *model.Trade, orders ...*model.Order)
+	Release(orderID string, state ...*model.Order)
 }
 
 type EventType string
@@ -65,6 +67,12 @@ type ModifyOrderCmd struct {
 	NewPriceCents int64
 	NewQuantity   int64
 	Res           chan error
+}
+
+type restoreCmd struct {
+	orders    []model.Order // urut menurut Seq
+	lastPrice int64
+	done      chan struct{}
 }
 
 type countOrdersCmd struct {
@@ -114,7 +122,7 @@ func NewEngine(symbol string, eventChan chan<- *EngineEvent, ledger Ledger) *Eng
 	}
 	e.OrderBook.OnFill = func(trade *model.Trade, maker, taker *model.Order) {
 		// Diselesaikan saat itu juga, bukan lewat antrean event.
-		e.ledger.ProcessTradeUpdates(trade)
+		e.ledger.ProcessTradeUpdates(trade, maker, taker)
 		e.fills = append(e.fills, fill{trade: *trade, maker: *maker, taker: *taker})
 	}
 	return e
@@ -149,6 +157,9 @@ func (e *Engine) run() {
 			c.Res <- e.handleCancelOrder(c.UserID, c.OrderID)
 		case *ModifyOrderCmd:
 			c.Res <- e.handleModifyOrder(c.UserID, c.OrderID, c.NewPriceCents, c.NewQuantity)
+		case *restoreCmd:
+			e.handleRestore(c.orders, c.lastPrice)
+			close(c.done)
 		case *countOrdersCmd:
 			c.res <- e.OrderBook.OrdersByUser()
 		case *activeOrdersCmd:
@@ -164,6 +175,11 @@ func (e *Engine) run() {
 func (e *Engine) handlePlaceOrder(order *model.Order) error {
 	// Periksa dan kunci dana atau saham sebelum order berlaku, termasuk STOP.
 	_, bestAsk, _ := e.OrderBook.GetSpread()
+	// Diisi sebelum Reserve, supaya ikut tersimpan. Order STOP mendapat waktunya
+	// saat terpicu.
+	if order.Type != model.OrderTypeStop {
+		order.CreatedAt = now()
+	}
 	if err := e.ledger.Reserve(order, bestAsk); err != nil {
 		order.Status = model.StatusRejected
 		return err
@@ -185,8 +201,8 @@ func (e *Engine) execute(order *model.Order) error {
 	_, err := e.OrderBook.AddOrder(order)
 	fills := e.takeFills()
 	if err != nil {
-		e.ledger.Release(order.ID)
 		order.Status = model.StatusRejected
+		e.ledger.Release(order.ID, order)
 		e.publishOrder(EventOrderRejected, order)
 		return err
 	}
@@ -195,7 +211,7 @@ func (e *Engine) execute(order *model.Order) error {
 	e.publishFills(fills)
 	if order.Status == model.StatusCancelled {
 		// Sisa yang hangus: order market, atau order yang bertemu order sendiri.
-		e.ledger.Release(order.ID)
+		e.ledger.Release(order.ID, order)
 		e.publishOrder(EventOrderCancelled, order)
 	}
 	if len(fills) > 0 {
@@ -245,7 +261,7 @@ func (e *Engine) handleCancelOrder(userID int64, orderID string) bool {
 			}
 			order.Status = model.StatusCancelled
 			e.stopOrders = append(e.stopOrders[:i], e.stopOrders[i+1:]...)
-			e.ledger.Release(orderID)
+			e.ledger.Release(orderID, order)
 			e.publishOrder(EventOrderCancelled, order)
 			return true
 		}
@@ -259,7 +275,7 @@ func (e *Engine) handleCancelOrder(userID int64, orderID string) bool {
 
 	success := e.OrderBook.CancelOrder(orderID)
 	if success {
-		e.ledger.Release(orderID)
+		e.ledger.Release(orderID, order)
 		e.publishOrder(EventOrderCancelled, order)
 		// Publish book snapshot update
 		e.publishSnapshot()
@@ -279,15 +295,18 @@ func (e *Engine) handleModifyOrder(userID int64, orderID string, newPriceCents, 
 	if !ok || order.UserID != userID {
 		return book.ErrOrderNotFound
 	}
-	if err := e.ledger.Replace(orderID, newPriceCents, newQuantity); err != nil {
-		return err
-	}
-
 	// Cancel and replace: order pengganti antre dari belakang.
+	old := *order
+	old.Status = model.StatusCancelled
 	replacement := *order
+	replacement.Revision++
+	replacement.FilledQuantity, replacement.Status, replacement.CreatedAt = 0, model.StatusPending, now()
 	replacement.PriceCents, replacement.Quantity = newPriceCents, newQuantity
 	if replacement.Side == model.SideBuy {
 		replacement.LimitCents = newPriceCents
+	}
+	if err := e.ledger.Replace(orderID, newPriceCents, newQuantity, &old, &replacement); err != nil {
+		return err
 	}
 	e.OrderBook.CancelOrder(orderID)
 	// Order cancelled event for old order
@@ -328,10 +347,52 @@ func (e *Engine) checkStopOrders() {
 			order.Type = model.OrderTypeMarket
 		}
 
+		order.CreatedAt = now()
+		e.ledger.Activate(order)
+
 		// Penolakan sudah dikabarkan lewat event.
 		_ = e.execute(order)
 	}
 }
+
+// handleRestore memasang lagi order aktif tersimpan, menurut urutan antreannya.
+// Pemasangan lewat jalur pencocokan menuntaskan perintah yang terpotong saat
+// server mati, jadi book tidak pernah tersilang.
+func (e *Engine) handleRestore(orders []model.Order, lastPrice int64) {
+	e.snapMu.Lock()
+	e.lastPrice = lastPrice
+	e.snapMu.Unlock()
+
+	traded := false
+	for i := range orders {
+		order := orders[i]
+		switch order.Type {
+		case model.OrderTypeStop:
+			e.stopOrders = append(e.stopOrders, &order)
+		case model.OrderTypeMarket:
+			// Terputus di tengah jalan: sisanya hangus, tidak menunggu di book.
+			order.Status = model.StatusCancelled
+			e.ledger.Release(order.ID, &order)
+			e.publishOrder(EventOrderCancelled, &order)
+		default:
+			e.OrderBook.Restore(&order)
+			if fills := e.takeFills(); len(fills) > 0 {
+				traded = true
+				e.publishFills(fills)
+			}
+			if order.Status == model.StatusCancelled {
+				e.ledger.Release(order.ID, &order)
+				e.publishOrder(EventOrderCancelled, &order)
+			}
+		}
+	}
+	if traded {
+		e.checkStopOrders()
+	}
+	e.publishSnapshot()
+}
+
+func now() time.Time { return time.Now().Truncate(time.Microsecond) }
 
 func (e *Engine) updateCandle(trade *model.Trade) {
 	// Menit penuh, bukan Minute(): 09:15 dan 10:15 adalah candle berbeda.
@@ -509,6 +570,27 @@ func (ec *EngineCoordinator) ModifyOrder(symbol, orderID string, userID, newPric
 	case <-time.After(5 * time.Second):
 		return errors.New("timeout modifying order in matching engine queue")
 	}
+}
+
+// Restore memasang lagi order aktif (urut menurut Seq) dan harga terakhir tiap
+// saham. Dipanggil sesudah Start dan sebelum ada perintah lain.
+func (ec *EngineCoordinator) Restore(orders []model.Order, lastPrices map[string]int64) error {
+	ec.mu.RLock()
+	defer ec.mu.RUnlock()
+
+	bySymbol := make(map[string][]model.Order)
+	for _, order := range orders {
+		if _, exists := ec.engines[order.Symbol]; !exists {
+			return fmt.Errorf("%w: %s", ErrEngineNotFound, order.Symbol)
+		}
+		bySymbol[order.Symbol] = append(bySymbol[order.Symbol], order)
+	}
+	for symbol, eng := range ec.engines {
+		cmd := &restoreCmd{orders: bySymbol[symbol], lastPrice: lastPrices[symbol], done: make(chan struct{})}
+		eng.inChan <- cmd
+		<-cmd.done
+	}
+	return nil
 }
 
 // OrdersByUser menghitung order yang menunggu di book, ditanyakan lewat

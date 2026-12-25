@@ -28,6 +28,14 @@ export default async function globalSetup() {
   execSync(`go build -o frontend/${BINARY} ./cmd/exchange`, { cwd: '..', stdio: 'inherit' });
   execSync('npm run build', { stdio: 'inherit' });
 
+  // Database sementara untuk seluruh sesi tes, dihapus sesudahnya. Database
+  // aplikasi tidak pernah dipakai.
+  if (!process.env.TEST_DATABASE_URL) throw new Error('Tes E2E butuh TEST_DATABASE_URL');
+  const database = execSync('go run ./internal/testdb/cmd create', { cwd: '..', encoding: 'utf8' }).trim();
+  process.env.E2E_DATABASE_URL = database;
+  const dropDatabase = () => execSync('go run ./internal/testdb/cmd drop',
+    { cwd: '..', stdio: 'inherit', env: { ...process.env, DATABASE_URL: database } });
+
   const preview = spawn(
     process.execPath,
     ['node_modules/vite/bin/vite.js', 'preview', '--host', 'localhost', '--port', String(WEB_PORT), '--strictPort'],
@@ -35,10 +43,11 @@ export default async function globalSetup() {
   );
   for (let i = 0; i < 100; i++) {
     if ((await inUse(WEB_PORT, '127.0.0.1')) || (await inUse(WEB_PORT, '::1'))) {
-      return () => { preview.kill(); };
+      return () => { preview.kill(); dropDatabase(); };
     }
     await new Promise(r => setTimeout(r, 100));
   }
   preview.kill();
+  dropDatabase();
   throw new Error(`vite preview tidak menyala di port ${WEB_PORT}`);
 }

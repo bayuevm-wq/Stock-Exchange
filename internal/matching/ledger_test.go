@@ -11,6 +11,7 @@ func (noRisk) Reserve(o *model.Order, bestAskCents int64) error {
 	}
 	return nil
 }
-func (noRisk) Replace(string, int64, int64) error { return nil }
-func (noRisk) ProcessTradeUpdates(*model.Trade)   {}
-func (noRisk) Release(string)                     {}
+func (noRisk) Activate(*model.Order)                               {}
+func (noRisk) Replace(string, int64, int64, ...*model.Order) error { return nil }
+func (noRisk) ProcessTradeUpdates(*model.Trade, ...*model.Order)   {}
+func (noRisk) Release(string, ...*model.Order)                     {}
