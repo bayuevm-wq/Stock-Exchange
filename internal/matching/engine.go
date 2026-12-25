@@ -123,6 +123,8 @@ type Engine struct {
 	clock    func() time.Time // waktu untuk harga pasar; tes menggantinya
 	botPrice int64            // harga transaksi terakhir yang melibatkan bot
 
+	metrics *engineMetrics
+
 	// Thread-safe snapshot caching for HTTP reads
 	latestSnapshot *model.OrderBookSnapshot
 	snapMu         sync.RWMutex
@@ -143,6 +145,7 @@ func NewEngine(symbol string, eventChan chan<- *EngineEvent, ledger Ledger) *Eng
 		ledger:     ledger,
 		active:     false,
 		clock:      time.Now,
+		metrics:    newEngineMetrics(symbol),
 	}
 	e.OrderBook.OnFill = func(trade *model.Trade, maker, taker *model.Order) {
 		// Candle dihitung sebelum ledger mencatat, supaya tersimpan bersama
@@ -177,35 +180,45 @@ func (e *Engine) run() {
 	defer e.wg.Done()
 
 	for cmd := range e.inChan {
-		switch c := cmd.(type) {
-		case *PlaceOrderCmd:
-			order := *c.Order
-			err := e.handlePlaceOrder(&order)
-			c.Result = order
-			c.Res <- err
-		case *CancelOrderCmd:
-			c.Res <- e.handleCancelOrder(c.UserID, c.OrderID)
-		case *ModifyOrderCmd:
-			c.Res <- e.handleModifyOrder(c.UserID, c.OrderID, c.NewPriceCents, c.NewQuantity)
-		case *replaceOrdersCmd:
-			c.res <- e.handleReplaceOrders(c.userID, c.cancel, c.orders)
-		case *restoreCmd:
-			e.restorePrice(c.lastPrice, c.candles)
-			e.handleRestore(c.orders, c.lastPrice)
-			close(c.done)
-		case *marketPriceCmd:
-			c.res <- e.price.at(e.clock())
-		case *pingCmd:
-			c.res <- struct{}{}
-		case *countOrdersCmd:
-			c.res <- e.OrderBook.OrdersByUser()
-		case *activeOrdersCmd:
-			orders := e.OrderBook.Orders()
-			for _, order := range e.stopOrders {
-				orders = append(orders, *order)
-			}
-			c.res <- orders
+		e.handle(cmd)
+	}
+}
+
+// handle memproses satu perintah. Latensi dicatat sebelum balasan dikirim.
+func (e *Engine) handle(cmd any) {
+	switch c := cmd.(type) {
+	case *PlaceOrderCmd:
+		order := *c.Order
+		var err error
+		e.timed(placeLatency, func() { err = e.handlePlaceOrder(&order) })
+		c.Result = order
+		c.Res <- err
+	case *CancelOrderCmd:
+		var ok bool
+		e.timed(cancelLatency, func() { ok = e.handleCancelOrder(c.UserID, c.OrderID) })
+		c.Res <- ok
+	case *ModifyOrderCmd:
+		var err error
+		e.timed(modifyLatency, func() { err = e.handleModifyOrder(c.UserID, c.OrderID, c.NewPriceCents, c.NewQuantity) })
+		c.Res <- err
+	case *replaceOrdersCmd:
+		c.res <- e.handleReplaceOrders(c.userID, c.cancel, c.orders)
+	case *restoreCmd:
+		e.restorePrice(c.lastPrice, c.candles)
+		e.handleRestore(c.orders, c.lastPrice)
+		close(c.done)
+	case *marketPriceCmd:
+		c.res <- e.price.at(e.clock())
+	case *pingCmd:
+		c.res <- struct{}{}
+	case *countOrdersCmd:
+		c.res <- e.OrderBook.OrdersByUser()
+	case *activeOrdersCmd:
+		orders := e.OrderBook.Orders()
+		for _, order := range e.stopOrders {
+			orders = append(orders, *order)
 		}
+		c.res <- orders
 	}
 }
 
@@ -361,15 +374,18 @@ func (e *Engine) handleReplaceOrders(userID int64, cancel []string, orders []*mo
 			errs = append(errs, book.ErrInvalidOrder)
 			continue
 		}
-		if err := e.reserve(&order); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		filled, err := e.match(&order)
-		if err != nil {
-			errs = append(errs, err)
-		}
-		traded = traded || filled
+		// Tiap kuotasi dicatat sendiri; pembatalan dan siaran book bersama tidak ikut.
+		e.timed(quoteLatency, func() {
+			if err := e.reserve(&order); err != nil {
+				errs = append(errs, err)
+				return
+			}
+			filled, err := e.match(&order)
+			if err != nil {
+				errs = append(errs, err)
+			}
+			traded = traded || filled
+		})
 	}
 	if traded {
 		e.checkStopOrders()
@@ -617,6 +633,8 @@ func (e *Engine) publishSnapshot() {
 	e.snapMu.Lock()
 	e.latestSnapshot = snapshot
 	e.snapMu.Unlock()
+	// Semua perubahan book berakhir di sini.
+	e.reportBook()
 	e.publishEvent(EventBookUpdate, snapshot)
 }
 

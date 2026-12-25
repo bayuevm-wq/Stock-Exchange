@@ -6,7 +6,6 @@ import (
 
 	"github.com/antigravity/exchange/internal/api"
 	"github.com/antigravity/exchange/internal/config"
-	"github.com/antigravity/exchange/internal/metrics"
 	"github.com/antigravity/exchange/internal/websocket"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
@@ -74,10 +73,6 @@ func newHandler(apiHandler *api.APIHandler, hub *websocket.Hub, cfg config.Confi
 
 	// WebSocket: login lewat pesan pertama, token di alamat tidak dibaca.
 	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
-		// Track connections metric
-		metrics.ActiveConnectionsGauge.Inc()
-		defer metrics.ActiveConnectionsGauge.Dec()
-
 		websocket.ServeWS(hub, w, r)
 	})
 

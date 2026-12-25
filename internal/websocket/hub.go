@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/antigravity/exchange/internal/matching"
+	"github.com/antigravity/exchange/internal/metrics"
 	"github.com/antigravity/exchange/internal/model"
 	"github.com/gorilla/websocket"
 )
@@ -228,6 +229,7 @@ func (h *Hub) Run() {
 			h.mu.Lock()
 			h.Clients[client] = true
 			h.mu.Unlock()
+			metrics.ActiveConnectionsGauge.Inc()
 		case client := <-h.Unregister:
 			h.remove(client)
 		case req := <-h.requests:
@@ -248,6 +250,7 @@ func (h *Hub) remove(client *Client) {
 	if _, ok := h.Clients[client]; ok {
 		delete(h.Clients, client)
 		close(client.Send)
+		metrics.ActiveConnectionsGauge.Dec()
 	}
 }
 
